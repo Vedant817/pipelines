@@ -18,7 +18,7 @@ import os
 import re
 import sys
 import types
-from typing import List, Optional
+from typing import Dict, List, Optional, Union
 
 COMPONENT_NAME_PREFIX = 'comp-'
 _EXECUTOR_LABEL_PREFIX = 'exec-'
@@ -163,3 +163,78 @@ def normalize_resource_quantity(value: str) -> Optional[str]:
     if value.endswith('K'):
         value = value[:-1] + 'k'
     return value if _RESOURCE_QUANTITY_PATTERN.match(value) else None
+
+
+MAX_EXPANDED_YAML_NODES = 1_000_000
+
+
+def validate_yaml_expansion(
+    content: Union[str, bytes],
+    max_expanded_nodes: int = MAX_EXPANDED_YAML_NODES,
+) -> None:
+    """Reject YAML whose anchor/alias expansion exceeds a node budget.
+
+    ``yaml.compose_all`` builds a node graph where aliases reference the
+    anchored node object, so counting expanded size is linear in the input
+    size. The expanded count multiplies shared subtrees per reference and
+    is capped while counting, so adversarial documents (e.g. nested anchors
+    expanding a few hundred bytes to hundreds of MB once serialized) are
+    rejected before ``safe_load`` consumers materialize the expansion.
+    PyYAML is imported lazily so runtime-only imports of this module do not
+    require it.
+
+    Args:
+        content: YAML text or bytes to validate.
+        max_expanded_nodes: Maximum allowed expanded node count across all
+            documents in the stream.
+
+    Raises:
+        ValueError: If the expanded node count exceeds the budget.
+    """
+    import yaml
+
+    memo: Dict[int, int] = {}
+
+    def expanded_size(root: 'yaml.Node') -> int:
+        stack = [(root, False)]
+        while stack:
+            node, expanded = stack.pop()
+            node_id = id(node)
+            if node_id in memo:
+                continue
+            if not expanded:
+                stack.append((node, True))
+                if isinstance(node, yaml.MappingNode):
+                    for key_node, value_node in node.value:
+                        stack.append((key_node, False))
+                        stack.append((value_node, False))
+                elif isinstance(node, yaml.SequenceNode):
+                    for child in node.value:
+                        stack.append((child, False))
+                continue
+            total = 1
+            if isinstance(node, yaml.MappingNode):
+                children = [c for pair in node.value for c in pair]
+            elif isinstance(node, yaml.SequenceNode):
+                children = node.value
+            else:
+                children = []
+            for child in children:
+                total += memo.get(id(child), 1)
+                if total > max_expanded_nodes:
+                    break
+            memo[node_id] = min(total, max_expanded_nodes + 1)
+        return memo.get(id(root), 1)
+
+    total = 0
+    for document in yaml.compose_all(content):
+        if document is None:
+            continue
+        total += expanded_size(document)
+        if total > max_expanded_nodes:
+            raise ValueError(
+                'YAML document exceeds the maximum expanded node count '
+                f'({max_expanded_nodes}); refusing to parse a possible '
+                'alias-expansion document. Flatten anchors/aliases or '
+                'split the document if this is legitimate.'
+            )

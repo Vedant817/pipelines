@@ -1086,6 +1086,7 @@ def load_documents_from_yaml(component_yaml: str) -> Tuple[dict, dict]:
     First document must always be present. If second document is
     present, it is returned as a dict, else an empty dict.
     """
+    utils.validate_yaml_expansion(component_yaml)
     documents = list(yaml.safe_load_all(component_yaml))
     num_docs = len(documents)
     if num_docs == 1:

@@ -204,6 +204,29 @@ class NormalizeResourceQuantityTest(parameterized.TestCase):
     def test_rejects_non_quantity(self, value):
         self.assertIsNone(utils.normalize_resource_quantity(value))
 
+    def test_validate_yaml_expansion_accepts_ordinary_document(self):
+        utils.validate_yaml_expansion(
+            'a: &x [1, 2, 3]\nb: *x\nc:\n  d: hello\n'
+        )
+
+    def test_validate_yaml_expansion_rejects_alias_bomb(self):
+        # 7 levels x 9 fanout: ~4.8M expanded leaves from ~400 input bytes.
+        lines = [
+            'a0: &a0 ["lol", "lol", "lol", "lol", "lol", "lol", "lol",'
+            ' "lol", "lol"]'
+        ]
+        for i in range(1, 7):
+            lines.append(f'a{i}: &a{i} [{", ".join(["*a%d" % (i - 1)] * 9)}]')
+        lines.append('top: *a6')
+        bomb = '\n'.join(lines)
+        self.assertLess(len(bomb), 1024)
+        with self.assertRaisesRegex(ValueError, 'alias-expansion'):
+            utils.validate_yaml_expansion(bomb)
+
+    def test_validate_yaml_expansion_respects_budget(self):
+        with self.assertRaisesRegex(ValueError, 'alias-expansion'):
+            utils.validate_yaml_expansion('a: [1, 2, 3]', max_expanded_nodes=2)
+
 
 if __name__ == '__main__':
     unittest.main()

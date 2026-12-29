@@ -793,6 +793,17 @@ class TestLoadDocumentsFromYAML(unittest.TestCase):
         ):
             structures.load_documents_from_yaml('')
 
+    def test_alias_expansion_rejected(self):
+        lines = [
+            'a0: &a0 ["lol", "lol", "lol", "lol", "lol", "lol", "lol",'
+            ' "lol", "lol"]'
+        ]
+        for i in range(1, 7):
+            lines.append(f'a{i}: &a{i} [{", ".join(["*a%d" % (i - 1)] * 9)}]')
+        lines.append('top: *a6')
+        with self.assertRaisesRegex(ValueError, 'alias-expansion'):
+            structures.load_documents_from_yaml('\n'.join(lines))
+
     def test_one_document(self):
         doc1, doc2 = structures.load_documents_from_yaml(
             textwrap.dedent("""\

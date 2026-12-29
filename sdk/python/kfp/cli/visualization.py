@@ -28,6 +28,7 @@ from typing import Any
 import yaml
 from google.protobuf import json_format
 
+from kfp.dsl import utils
 from kfp.pipeline_spec import pipeline_spec_pb2
 
 
@@ -67,6 +68,8 @@ def load_spec(path: Path, function: str | None = None) -> dict[str, Any]:
             return load_spec(compiled)
 
     content = path.read_text(encoding='utf-8')
+    if path.suffix.lower() != '.json':
+        utils.validate_yaml_expansion(content)
     documents = (
         [json.loads(content)]
         if path.suffix.lower() == '.json'

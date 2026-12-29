@@ -36,7 +36,7 @@ import kfp.server_api
 from kfp import compiler
 from kfp.client import auth, set_volume_credentials
 from kfp.client.token_credentials_base import TokenCredentialsBase
-from kfp.dsl import base_component
+from kfp.dsl import base_component, utils
 from kfp.pipeline_spec import pipeline_spec_pb2
 
 # Operators on scalar values. Only applies to one of |int_value|,
@@ -506,10 +506,21 @@ class Client:
             namespace: Namespace to use within the Kubernetes cluster (namespace containing the Kubeflow Pipelines deployment).
         """
         self._context_setting['namespace'] = namespace
-        if not os.path.exists(os.path.dirname(Client._LOCAL_KFP_CONTEXT)):
-            os.makedirs(os.path.dirname(Client._LOCAL_KFP_CONTEXT))
-        with open(Client._LOCAL_KFP_CONTEXT, 'w') as f:
+        context_dir = os.path.dirname(Client._LOCAL_KFP_CONTEXT)
+        if context_dir and not os.path.exists(context_dir):
+            os.makedirs(context_dir, mode=0o700, exist_ok=True)
+        # Context may contain auth cookies/headers: owner-only permissions.
+        fd = os.open(
+            Client._LOCAL_KFP_CONTEXT,
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+            0o600,
+        )
+        with os.fdopen(fd, 'w') as f:
             json.dump(self._context_setting, f)
+        try:
+            os.chmod(Client._LOCAL_KFP_CONTEXT, 0o600)
+        except OSError:
+            pass
 
     def get_kfp_healthz(
         self,
@@ -2062,7 +2073,9 @@ def _extract_pipeline_yaml(package_file: str) -> _PipelineDoc:
             )
 
     def _safe_load_yaml(stream: TextIO) -> _PipelineDoc:
-        docs = yaml.safe_load_all(stream)
+        content = stream.read()
+        utils.validate_yaml_expansion(content)
+        docs = yaml.safe_load_all(content)
         pipeline_spec_dict = None
         platform_spec_dict = {}
         for doc in docs:
