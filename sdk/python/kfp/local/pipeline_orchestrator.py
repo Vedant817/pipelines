@@ -49,6 +49,21 @@ def run_local_pipeline(
     )
 
 
+def _cleanup_local_workspace() -> None:
+    """Delete the workspace only if the SDK created it (mkdtemp in init()).
+
+    A user-supplied workspace_root may contain pre-existing user files and
+    must never be deleted.
+    """
+    instance = config.LocalExecutionConfig.instance
+    if instance is None or not instance.workspace_root_is_temporary:
+        return
+    workspace_root = instance.workspace_root
+    if workspace_root and os.path.exists(workspace_root):
+        shutil.rmtree(workspace_root)
+        logging.info(f'Cleaned up workspace: {workspace_root}')
+
+
 def _run_local_pipeline_implementation(
     pipeline_spec: pipeline_spec_pb2.PipelineSpec,
     arguments: Dict[str, Any],
@@ -171,11 +186,7 @@ def _run_local_pipeline_implementation(
         else:
             raise ValueError(f'Got unknown task status {dag_status.name}')
     finally:
-        # Clean up the workspace directory
-        workspace_root = config.LocalExecutionConfig.instance.workspace_root
-        if workspace_root and os.path.exists(workspace_root):
-            shutil.rmtree(workspace_root)
-            logging.info(f'Cleaned up workspace: {workspace_root}')
+        _cleanup_local_workspace()
 
 
 def log_and_maybe_raise_for_failure(

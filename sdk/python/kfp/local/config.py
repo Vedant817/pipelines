@@ -225,6 +225,7 @@ class LocalExecutionConfig:
         raise_on_error: bool,
         enable_caching: bool = False,
         cache_root: Optional[str] = None,
+        workspace_root_is_temporary: bool = False,
     ) -> 'LocalExecutionConfig':
         # singleton pattern
         cls.instance = super(LocalExecutionConfig, cls).__new__(cls)
@@ -238,6 +239,7 @@ class LocalExecutionConfig:
         raise_on_error: bool,
         enable_caching: bool = False,
         cache_root: Optional[str] = None,
+        workspace_root_is_temporary: bool = False,
     ) -> None:
         permitted_runners = (SubprocessRunner, DockerRunner)
         if not isinstance(runner, permitted_runners):
@@ -253,6 +255,9 @@ class LocalExecutionConfig:
         self.runner = runner
         self.pipeline_root = pipeline_root
         self.workspace_root = workspace_root
+        # True only when the SDK created workspace_root itself (mkdtemp in
+        # init()). Cleanup must never delete a user-supplied directory.
+        self.workspace_root_is_temporary = workspace_root_is_temporary
         self.raise_on_error = raise_on_error
         self.enable_caching = enable_caching
         self.cache_root = cache_root
@@ -288,8 +293,10 @@ def init(
     """
     # updates a global config
     pipeline_root = os.path.abspath(pipeline_root)
+    workspace_root_is_temporary = False
     if workspace_root is None:
         workspace_root = tempfile.mkdtemp(prefix='kfp-workspace-')
+        workspace_root_is_temporary = True
     if cache_root is not None:
         cache_root = os.path.abspath(cache_root)
 
@@ -300,6 +307,7 @@ def init(
         raise_on_error=raise_on_error,
         enable_caching=enable_caching,
         cache_root=cache_root,
+        workspace_root_is_temporary=workspace_root_is_temporary,
     )
 
     # Reset the local cache singleton so a new LocalCache is created against

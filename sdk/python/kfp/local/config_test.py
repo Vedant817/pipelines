@@ -120,6 +120,42 @@ class TestInitCalls(unittest.TestCase):
         )
         self.assertFalse(instance.raise_on_error, False)
 
+    def test_user_supplied_workspace_root_is_preserved(self):
+        # Regression test: cleanup after a local run must never delete a
+        # user-supplied workspace_root; only SDK-created temporary
+        # workspaces are removed. Exercises the cleanup invoked from the
+        # pipeline finally-block without executing tasks.
+        import shutil
+        import tempfile
+
+        from kfp.local import pipeline_orchestrator
+
+        workspace_root = tempfile.mkdtemp()
+        try:
+            sentinel_path = os.path.join(workspace_root, 'pre_existing.txt')
+            with open(sentinel_path, 'w') as f:
+                f.write('user data')
+            local.init(
+                runner=local.SubprocessRunner(),
+                workspace_root=workspace_root,
+            )
+            instance = config.LocalExecutionConfig.instance
+            self.assertFalse(instance.workspace_root_is_temporary)
+            pipeline_orchestrator._cleanup_local_workspace()
+            self.assertTrue(os.path.isdir(workspace_root))
+            with open(sentinel_path) as f:
+                self.assertEqual(f.read(), 'user data')
+        finally:
+            shutil.rmtree(workspace_root, ignore_errors=True)
+
+        # SDK-created temporary workspace is still cleaned up.
+        local.init(runner=local.SubprocessRunner())
+        instance = config.LocalExecutionConfig.instance
+        self.assertTrue(instance.workspace_root_is_temporary)
+        temp_workspace = instance.workspace_root
+        pipeline_orchestrator._cleanup_local_workspace()
+        self.assertFalse(os.path.exists(temp_workspace))
+
     def test_runner_validation(self):
         """Test config instance attributes with multiple init() calls."""
         with self.assertRaisesRegex(
