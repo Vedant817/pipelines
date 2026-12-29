@@ -28,6 +28,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/v2/cacheutils"
 	"github.com/kubeflow/pipelines/backend/src/v2/driver/common"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 // getFingerPrint generates a fingerprint for caching. The PVC names are included in the fingerprint since it's assumed
@@ -42,10 +43,48 @@ func getFingerPrint(opts common.Options, executorInput *pipelinespec.ExecutorInp
 			hash.Write([]byte(componentRef.GetName()))
 			hash.Write([]byte{0})
 		}
+		// Scope custom keys to the pipeline, matching the automatic
+		// fingerprint: same-named components in different pipelines must
+		// not silently share cached outputs.
+		if opts.PipelineName != "" {
+			hash.Write([]byte(opts.PipelineName))
+			hash.Write([]byte{0})
+		}
 		hash.Write([]byte(opts.Task.GetCachingOptions().GetCacheKey()))
 		return hex.EncodeToString(hash.Sum(nil)), nil
 	}
-	return cacheutils.AutomaticFingerprint(executorInput, opts.Component.GetOutputDefinitions(), opts.Container, pvcNames, &opts.PipelineName)
+	fingerprint, err := cacheutils.AutomaticFingerprint(executorInput, opts.Component.GetOutputDefinitions(), opts.Container, pvcNames, &opts.PipelineName)
+	if err != nil {
+		return "", err
+	}
+	if opts.KubernetesExecutorConfig == nil && len(opts.PluginEnvVars) == 0 {
+		return fingerprint, nil
+	}
+	// Fold in execution-shape inputs the automatic fingerprint does not
+	// cover: the Kubernetes executor config (secret/configmap bindings,
+	// init containers, affinities, ...) and plugin-injected env vars.
+	// Tasks with neither keep the plain automatic fingerprint, preserving
+	// parity with migrated cache entries.
+	hash := sha256.New()
+	hash.Write([]byte(fingerprint))
+	if opts.KubernetesExecutorConfig != nil {
+		configJSON, err := protojson.Marshal(opts.KubernetesExecutorConfig)
+		if err != nil {
+			return "", fmt.Errorf("failed to marshal kubernetes executor config for fingerprint: %w", err)
+		}
+		hash.Write([]byte{0})
+		hash.Write(configJSON)
+	}
+	for _, envVar := range opts.PluginEnvVars {
+		hash.Write([]byte{0})
+		hash.Write([]byte(envVar.Name))
+		hash.Write([]byte{0})
+		hash.Write([]byte(envVar.Value))
+		if envVar.ValueFrom != nil {
+			hash.Write([]byte(fmt.Sprintf("%+v", envVar.ValueFrom)))
+		}
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 // getFingerPrintsAndID computes the cache fingerprint for the current task and,
