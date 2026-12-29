@@ -17,6 +17,7 @@ package executorplugin
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	workflowapi "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	"github.com/kubeflow/pipelines/backend/src/driver/driverapi"
@@ -27,7 +28,48 @@ import (
 // as "<workflow UID>/<taskset node ID>".
 type attemptResolver func(context.Context, driverapi.DriverPluginArgs) (string, error)
 
+// parsedArgsCache memoizes ParseDriverPluginArgs results keyed by the raw
+// plugin template value. The resolver runs on every Argo poll (1s), so
+// re-parsing (and re-digesting) every node template per poll is O(nodes)
+// CPU per active task; templates are immutable per node, so results are
+// stable. The map is cleared when it grows past a bound to limit retention
+// across workflow churn.
+type parsedArgsCache struct {
+	mu      sync.Mutex
+	entries map[string]parsedCandidate
+}
+
+type parsedCandidate struct {
+	args   *driverapi.DriverPluginArgs
+	owned  bool
+	digest [32]byte
+	err    error
+}
+
+func (c *parsedArgsCache) parse(value []byte) parsedCandidate {
+	key := string(value)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = map[string]parsedCandidate{}
+	}
+	if cached, ok := c.entries[key]; ok {
+		return cached
+	}
+	args, owned, err := driverapi.ParseDriverPluginArgs(value)
+	result := parsedCandidate{args: args, owned: owned, err: err}
+	if err == nil && owned && args != nil {
+		result.digest = argsDigest(*args)
+	}
+	if len(c.entries) >= 8192 {
+		c.entries = map[string]parsedCandidate{}
+	}
+	c.entries[key] = result
+	return result
+}
+
 func tasksetAttemptResolver(agent agentLoader, taskset tasksetSource) attemptResolver {
+	cache := &parsedArgsCache{}
 	return func(ctx context.Context, args driverapi.DriverPluginArgs) (string, error) {
 		clients, err := agent(ctx)
 		if err != nil {
@@ -47,7 +89,7 @@ func tasksetAttemptResolver(agent agentLoader, taskset tasksetSource) attemptRes
 		if !ownedByWorkflow(current, owner.UID) {
 			return "", fmt.Errorf("WorkflowTaskSet %s/%s is not owned by agent Workflow UID %s; wait for Argo to recreate it", current.Namespace, current.Name, owner.UID)
 		}
-		match, err := activeAttempt(current, args)
+		match, err := activeAttemptCached(current, args, cache)
 		if err != nil {
 			return "", err
 		}
@@ -68,17 +110,30 @@ func ownedByWorkflow(taskset *workflowapi.WorkflowTaskSet, workflowUID types.UID
 // args match the request. A retried node has a new ID while the old one stays
 // in a terminal phase.
 func activeAttempt(taskset *workflowapi.WorkflowTaskSet, args driverapi.DriverPluginArgs) (string, error) {
+	return activeAttemptCached(taskset, args, nil)
+}
+
+func activeAttemptCached(taskset *workflowapi.WorkflowTaskSet, args driverapi.DriverPluginArgs, cache *parsedArgsCache) (string, error) {
 	want := argsDigest(args)
 	var match string
 	for id, tmpl := range taskset.Spec.Tasks {
 		if tmpl.Plugin == nil {
 			continue
 		}
-		candidate, owned, err := driverapi.ParseDriverPluginArgs(tmpl.Plugin.Value)
-		if err != nil {
-			return "", fmt.Errorf("WorkflowTaskSet node %q has an invalid driver template; recompile the pipeline with a current API server: %w", id, err)
+		var parsed parsedCandidate
+		if cache != nil {
+			parsed = cache.parse(tmpl.Plugin.Value)
+		} else {
+			candidate, owned, err := driverapi.ParseDriverPluginArgs(tmpl.Plugin.Value)
+			parsed = parsedCandidate{args: candidate, owned: owned, err: err}
+			if err == nil && owned && candidate != nil {
+				parsed.digest = argsDigest(*candidate)
+			}
 		}
-		if !owned || argsDigest(*candidate) != want {
+		if parsed.err != nil {
+			return "", fmt.Errorf("WorkflowTaskSet node %q has an invalid driver template; recompile the pipeline with a current API server: %w", id, parsed.err)
+		}
+		if !parsed.owned || parsed.digest != want {
 			continue
 		}
 		switch taskset.Status.Nodes[id].Phase {
