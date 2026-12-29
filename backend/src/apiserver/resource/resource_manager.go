@@ -4245,13 +4245,16 @@ func (r *ResourceManager) authenticateWith(ctx context.Context, authenticators [
 	if ctx == nil {
 		return "", util.NewUnauthenticatedError(errors.New("Context is nil"), "Authentication request failed")
 	}
-	// If the request header contains the user identity, requests are authorized
-	// based on the namespace field in the request.
+	// Authenticators are tried in order (TokenReview first; see
+	// auth.GetAuthenticators). A TokenReview Unavailable (e.g. RBAC-denied
+	// or unreachable TokenReview API) must not mask a later authenticator
+	// that can still answer, such as the identity header on deployments
+	// that also forward an unreviewable bearer token.
 	errlist := make([]error, 0)
+	var unavailableErr error
 	userIdentity := ""
 	for _, auth := range authenticators {
-		// The log manager tries the configured identity header first. Bound only
-		// the remote authentication step, before a caller can be charged.
+		// Bound only the remote TokenReview step, before a caller can be charged.
 		if reviewer, ok := auth.(*kfpauth.TokenReviewAuthenticator); ok && r.logTokenReviews != nil {
 			if !reviewer.HasToken(ctx) {
 				continue
@@ -4270,11 +4273,14 @@ func (r *ResourceManager) authenticateWith(ctx context.Context, authenticators [
 			break
 		}
 		if util.IsUserErrorCodeMatch(err, codes.Unavailable) {
-			return "", err
+			unavailableErr = err
 		}
 		errlist = append(errlist, err)
 	}
 	if userIdentity == "" {
+		if unavailableErr != nil {
+			return "", unavailableErr
+		}
 		return "", util.NewUnauthenticatedError(utilerrors.NewAggregate(errlist), "Failed to check authorization. User identity is empty in the request header")
 	}
 
