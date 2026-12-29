@@ -273,11 +273,19 @@ func TestNewUserError(t *testing.T) {
 		assert.Contains(t, userError.Error(), "internal msg")
 	})
 
-	t.Run("APIError with non-404 code includes raw error", func(t *testing.T) {
+	t.Run("APIError with non-404 code excludes raw error from external message", func(t *testing.T) {
 		apiError := &runtime.APIError{OperationName: "getResource", Code: 500}
 		userError := NewUserError(apiError, "internal msg", "external msg")
-		assert.Contains(t, userError.ExternalMessage(), "Raw error from the service")
+		assert.Equal(t, "external msg", userError.ExternalMessage())
+		assert.NotContains(t, userError.ExternalMessage(), "Raw error from the service")
 		assert.Contains(t, userError.Error(), "internal msg")
+	})
+
+	t.Run("GRPCStatus message is external, never internal", func(t *testing.T) {
+		userError := NewInternalServerError(fmt.Errorf("secret cause"), "internal detail")
+		grpcStatus := userError.GRPCStatus()
+		assert.Equal(t, "Internal Server Error", grpcStatus.Message())
+		assert.NotContains(t, grpcStatus.Message(), "secret cause")
 	})
 }
 
@@ -420,7 +428,8 @@ func TestToGRPCError(t *testing.T) {
 		regularError := fmt.Errorf("regular error")
 		grpcError := ToGRPCError(regularError)
 		assert.NotNil(t, grpcError)
-		assert.Contains(t, grpcError.Error(), "regular error")
+		assert.Contains(t, grpcError.Error(), genericInternalErrorMessage)
+		assert.NotContains(t, grpcError.Error(), "regular error")
 	})
 }
 

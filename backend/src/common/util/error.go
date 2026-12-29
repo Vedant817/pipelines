@@ -115,14 +115,14 @@ func NewUserError(err error, internalMessage string, externalMessage string) *Us
 		} else {
 			return newUserError(
 				errors.Wrapf(err, "%s", internalMessage),
-				fmt.Sprintf("%v. Raw error from the service: %v", externalMessage, err.Error()),
+				externalMessage,
 				codes.Code(apiError.Code))
 		}
 	}
 
 	return newUserError(
 		errors.Wrapf(err, "%s", internalMessage),
-		fmt.Sprintf("%v. Raw error from the service: %v", externalMessage, err.Error()),
+		externalMessage,
 		codes.Internal)
 }
 
@@ -313,14 +313,16 @@ func (e *UserError) Log() {
 	}
 }
 
+// genericInternalErrorMessage is the client-visible message for unexpected
+// errors. The underlying cause is logged server-side only.
+const genericInternalErrorMessage = "Internal error. Check server logs for details."
+
 // Convert UserError to GRPCStatus.
 // Required by https://pkg.go.dev/google.golang.org/grpc/status#FromError
 func (e *UserError) GRPCStatus() *status1.Status {
-	message := e.internalError.Error()
-	if e.errorInfo != nil {
-		// Wrappers may include request data; structured client errors use safe public text.
-		message = e.externalMessage
-	}
+	// Always surface the caller-safe external message. Internal causes are
+	// logged by the API interceptor and must not leak to clients.
+	message := e.externalMessage
 	stat := status1.New(e.externalStatusCode, message)
 	statWithDetail, statErr := stat.
 		WithDetails(&status.Status{
@@ -418,7 +420,8 @@ func ToGRPCError(err error) error {
 			return stat.Err()
 		}
 	default:
-		externalMessage := fmt.Sprintf("Internal error: %+v", err)
+		glog.Errorf("Internal error: %+v", err)
+		externalMessage := genericInternalErrorMessage
 		stat := status1.New(codes.Internal, externalMessage)
 		statWithDetail, statErr := stat.
 			WithDetails(&status.Status{
@@ -446,7 +449,8 @@ func ToGRPCStatus(err error) *status1.Status {
 			return stat
 		}
 	default:
-		externalMessage := fmt.Sprintf("Internal error: %+v", err)
+		glog.Errorf("Internal error: %+v", err)
+		externalMessage := genericInternalErrorMessage
 		stat := status1.New(codes.Internal, externalMessage)
 		statWithDetail, statErr := stat.
 			WithDetails(&status.Status{

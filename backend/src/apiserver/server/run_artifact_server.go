@@ -88,7 +88,7 @@ func (s *RunArtifactServer) ReadArtifact(response http.ResponseWriter, r *http.R
 		case util.IsUserErrorCodeMatch(err, codes.Internal):
 			s.writeErrorToResponse(response, http.StatusInternalServerError, errors.New("failed to check artifact access. Retry later"))
 		case util.IsUserErrorCodeMatch(err, codes.PermissionDenied):
-			s.writeErrorToResponse(response, http.StatusForbidden, util.Wrap(err, "Failed to authorize the request"))
+			s.writeErrorToResponse(response, http.StatusForbidden, errors.New("artifact access denied. Check your access to this run"))
 		default:
 			s.writeErrorToResponse(response, http.StatusForbidden, errors.New("artifact access denied. Check your access to this run"))
 		}
@@ -97,7 +97,8 @@ func (s *RunArtifactServer) ReadArtifact(response http.ResponseWriter, r *http.R
 
 	artifactFileExists, err := s.artifactFileExists(r.Context(), runID, nodeID, artifactName)
 	if err != nil {
-		s.writeErrorToResponse(response, http.StatusInternalServerError, err)
+		glog.Errorf("Failed to check artifact exists: %+v", err)
+		s.writeErrorToResponse(response, http.StatusInternalServerError, errors.New("failed to check artifact. Retry later"))
 		return
 	} else if !artifactFileExists {
 		s.writeErrorToResponse(response, http.StatusNotFound, fmt.Errorf("artifact not found: %v", err))
@@ -112,7 +113,8 @@ func (s *RunArtifactServer) ReadArtifact(response http.ResponseWriter, r *http.R
 
 	reader, err := s.resourceManager.ObjectStore().GetFileReader(r.Context(), artifactPath)
 	if err != nil {
-		s.writeErrorToResponse(response, http.StatusInternalServerError, fmt.Errorf("failed to get file reader: %v", err))
+		glog.Errorf("Failed to get artifact file reader: %+v", err)
+		s.writeErrorToResponse(response, http.StatusInternalServerError, errors.New("failed to read artifact. Retry later"))
 		return
 	}
 	defer func() {

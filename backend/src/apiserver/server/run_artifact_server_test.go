@@ -471,8 +471,10 @@ func TestReadArtifact_Unauthorized(t *testing.T) {
 	err = json.Unmarshal(rr.Body.Bytes(), &errorResponse)
 	require.NoError(t, err)
 
-	require.Contains(t, errorResponse.ErrorMessage, "User 'user@google.com' is not authorized")
-	require.Contains(t, errorResponse.ErrorMessage, "this is not allowed")
+	// Authorization diagnostics must not leak to clients.
+	require.Equal(t, "artifact access denied. Check your access to this run", errorResponse.ErrorMessage)
+	require.NotContains(t, errorResponse.ErrorMessage, "user@google.com")
+	require.NotContains(t, errorResponse.ErrorDetails, "is not authorized")
 }
 
 // ReadArtifact is registered directly on the HTTP mux, so the caller identity
