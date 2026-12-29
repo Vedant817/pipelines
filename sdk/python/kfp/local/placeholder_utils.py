@@ -341,11 +341,25 @@ def resolve_io_placeholders(
         if placeholder == 'workspace_path':
             continue
 
-        if 'json_escape' in placeholder:
-            raise ValueError('JSON escape placeholders are not supported.')
+        # Support the ".json_escape" suffix form: substitute the value with
+        # JSON-escaped string content (no surrounding quotes) so it can be
+        # safely embedded inside a quoted string in shell commands.
+        json_escape = False
+        base_placeholder = placeholder
+        for suffix in ('.json_escape', "['json_escape']", '["json_escape"]'):
+            if base_placeholder.endswith(suffix):
+                json_escape = True
+                base_placeholder = base_placeholder[:-len(suffix)]
+                break
+        if 'json_escape' in base_placeholder:
+            raise ValueError(
+                f'Unsupported json_escape placeholder: {placeholder!r}. '
+                'Use the .json_escape suffix form, e.g. '
+                "{{$.inputs.parameters['name'].json_escape}}."
+            )
 
         # e.g., parts = ['inputs', 'parameters', '', 'text', '', '']
-        parts = re.split(r'\.|\[|\]|\'\'|\'', placeholder)
+        parts = re.split(r'\.|\[|\]|\'\'|\'', base_placeholder)
 
         # e.g., nonempty_parts = ['inputs', 'parameters', 'text']
         nonempty_parts = [part for part in parts if part]
@@ -355,7 +369,12 @@ def resolve_io_placeholders(
 
         # e.g., path = ['inputs', 'parameterValues', 'text']
         value = get_value_using_path(executor_input, path)
-        if not isinstance(value, str):
+        if json_escape:
+            if isinstance(value, str):
+                value = json.dumps(value)[1:-1]
+            else:
+                value = json.dumps(value)
+        elif not isinstance(value, str):
             # even if value is None, should json.dumps to null
             # and still resolve placeholder
             value = json.dumps(value)

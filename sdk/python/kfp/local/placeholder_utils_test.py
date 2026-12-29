@@ -622,5 +622,39 @@ class TestWorkspacePlaceholderMissing(unittest.TestCase):
                 )
 
 
+class TestResolveIoPlaceholdersJsonEscape(unittest.TestCase):
+
+    def _executor_input(self):
+        return {
+            'inputs': {
+                'parameterValues': {
+                    'text': 'a"b\\c\nd',
+                    'count': 3,
+                },
+            },
+        }
+
+    def test_json_escape_suffix_escapes_string_content(self):
+        result = placeholder_utils.resolve_io_placeholders(
+            self._executor_input(),
+            'echo "{{$.inputs.parameters[\'text\'].json_escape}}"',
+        )
+        self.assertEqual(result, 'echo "a\\"b\\\\c\\nd"')
+
+    def test_json_escape_non_string_uses_json_dump(self):
+        result = placeholder_utils.resolve_io_placeholders(
+            self._executor_input(),
+            "echo {{$.inputs.parameters['count'].json_escape}}",
+        )
+        self.assertEqual(result, 'echo 3')
+
+    def test_unsupported_json_escape_form_raises(self):
+        with self.assertRaisesRegex(ValueError, 'json_escape'):
+            placeholder_utils.resolve_io_placeholders(
+                self._executor_input(),
+                "echo {{$.json_escape.inputs.parameters['text']}}",
+            )
+
+
 if __name__ == '__main__':
     unittest.main()
