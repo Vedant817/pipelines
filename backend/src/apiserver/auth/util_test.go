@@ -20,8 +20,18 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/metadata"
 )
+
+func TestGetAuthenticatorsPrefersTokenReview(t *testing.T) {
+	authenticators := GetAuthenticators(nil)
+	require.Len(t, authenticators, 2)
+	_, tokenFirst := authenticators[0].(*TokenReviewAuthenticator)
+	assert.True(t, tokenFirst, "verifiable bearer token must be tried before the forgeable identity header")
+	_, headerSecond := authenticators[1].(*HTTPHeaderAuthenticator)
+	assert.True(t, headerSecond)
+}
 
 func TestSingleHeaderFromMetadata(t *testing.T) {
 	header := "expected-header"

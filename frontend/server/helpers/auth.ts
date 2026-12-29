@@ -36,7 +36,10 @@ export const getAuthorizeFn = (
       return undefined;
     }
     try {
-      const rawKubeflowUserId = req.headers[authConfigs.kubeflowUserIdHeader];
+      // Node lowercases incoming header names; match artifacts.ts behavior
+      // so a mixed-case configured header name still resolves.
+      const rawKubeflowUserId =
+        req.headers[authConfigs.kubeflowUserIdHeader.toLowerCase()];
       const kubeflowUserId = Array.isArray(rawKubeflowUserId)
         ? rawKubeflowUserId[0]
         : rawKubeflowUserId;

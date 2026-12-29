@@ -33,13 +33,17 @@ var IdentityHeaderMissingError = util.NewUnauthenticatedError(
 )
 
 func GetAuthenticators(tokenReviewClient client.TokenReviewInterface) []Authenticator {
+	// TokenReview first: a verifiable bearer token must win over the
+	// easily forged identity header when both are present. Header-only
+	// requests still authenticate via HTTPHeaderAuthenticator, which is
+	// only safe behind an ingress/IAP that strips and sets the header.
 	return []Authenticator{
-		NewHTTPHeaderAuthenticator(common.GetKubeflowUserIDHeader(), common.GetKubeflowUserIDPrefix()),
 		NewTokenReviewAuthenticator(
 			common.AuthorizationBearerTokenHeader,
 			common.AuthorizationBearerTokenPrefix,
 			[]string{common.GetTokenReviewAudience()},
 			tokenReviewClient,
 		),
+		NewHTTPHeaderAuthenticator(common.GetKubeflowUserIDHeader(), common.GetKubeflowUserIDPrefix()),
 	}
 }
