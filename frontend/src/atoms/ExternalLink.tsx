@@ -17,6 +17,7 @@
 import React, { DetailedHTMLProps, AnchorHTMLAttributes } from 'react';
 import { classes, stylesheet } from 'typestyle';
 import { color } from '../Css';
+import { sanitizeExternalHref } from 'src/lib/Utils';
 
 const css = stylesheet({
   link: {
@@ -34,7 +35,13 @@ const css = stylesheet({
 export const ExternalLink: React.FC<
   DetailedHTMLProps<AnchorHTMLAttributes<HTMLAnchorElement>, HTMLAnchorElement>
 > = (props) => (
-  <a {...props} className={classes(css.link, props.className)} target='_blank' rel='noopener' />
+  <a
+    {...props}
+    href={sanitizeExternalHref(props.href)}
+    className={classes(css.link, props.className)}
+    target='_blank'
+    rel='noopener'
+  />
 );
 
 export const AutoLink: React.FC<

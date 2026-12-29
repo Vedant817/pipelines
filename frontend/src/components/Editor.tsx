@@ -46,7 +46,7 @@ class Editor extends AceEditor {
       renderer.placeholderNode = null;
     } else if (showPlaceholder && !existingNode) {
       const node = document.createElement('div');
-      node.innerHTML = placeholder;
+      node.textContent = placeholder;
       node.className = 'ace_comment ace_placeholder';
       node.style.padding = '0 9px';
       node.style.position = 'absolute';
@@ -54,7 +54,7 @@ class Editor extends AceEditor {
       renderer.placeholderNode = node;
       renderer.scroller.appendChild(node);
     } else if (showPlaceholder && existingNode) {
-      existingNode.innerHTML = placeholder;
+      existingNode.textContent = placeholder;
     }
   }
 }

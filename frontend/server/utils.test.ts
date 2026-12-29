@@ -37,6 +37,25 @@ describe('utils', () => {
       });
     });
 
+    it('should emit exactly peek bytes across multiple chunks', async () => {
+      const peek = 5;
+      const source = new PassThrough();
+      const preview = new PreviewStream({ peek });
+      const chunks: Buffer[] = [];
+      const done = new Promise<void>((resolve) => {
+        source
+          .pipe(preview)
+          .on('data', (chunk: Buffer) => chunks.push(Buffer.from(chunk)))
+          .on('end', resolve);
+      });
+      source.write('abc');
+      source.write('def');
+      source.write('ghi');
+      source.end();
+      await done;
+      expect(Buffer.concat(chunks).toString()).toBe('abcde');
+    });
+
     it('should stream everything if peek==0', async () => {
       const peek = 0;
       const input = 'some string that will be truncated.';

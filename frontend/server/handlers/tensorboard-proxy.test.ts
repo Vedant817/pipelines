@@ -48,7 +48,28 @@ describe('tensorboard-proxy', () => {
     expect(parsedPayload).toEqual({
       namespace: 'test-ns',
       viewerName: 'viewer-abcdefg',
+      expiresAtUnixMs: expect.any(Number),
     });
+  });
+
+  it('rejects expired proxy tokens', () => {
+    const proxyPath = createTensorboardProxyPath(
+      'test-ns',
+      'viewer-abcdefg',
+      TENSORBOARD_PROXY_SIGNING_SECRET,
+    );
+    const parsedRequest = parseTensorboardProxyRequest(TENSORBOARD_PROXY_PREFIX, `/${proxyPath}`);
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 60 * 60 * 1000);
+    try {
+      expect(
+        parseTensorboardProxyPayload(
+          parsedRequest!.token,
+          TENSORBOARD_PROXY_SIGNING_SECRET,
+        ),
+      ).toBeUndefined();
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   it('normalizes custom cluster domains when building proxy targets', () => {

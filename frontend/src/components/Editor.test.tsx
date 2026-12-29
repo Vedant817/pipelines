@@ -46,14 +46,15 @@ describe('Editor', () => {
     expect(placeholderNode?.textContent).toBe(placeholder);
   });
 
-  it('renders a placeholder that contains HTML', () => {
+  it('renders placeholder HTML as inert text', () => {
     const placeholder = 'I am a placeholder with <strong>HTML</strong>.';
     const { container } = render(
       <Editor placeholder={placeholder} editorProps={{ $blockScrolling: Infinity }} />,
     );
     const placeholderNode = getPlaceholderNode(container);
     expect(placeholderNode).not.toBeNull();
-    expect(placeholderNode?.innerHTML).toBe(placeholder);
+    expect(placeholderNode?.textContent).toBe(placeholder);
+    expect(placeholderNode?.querySelector('strong')).toBeNull();
   });
 
   it('has its value set to the provided value', () => {

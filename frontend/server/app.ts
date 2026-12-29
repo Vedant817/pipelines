@@ -199,9 +199,13 @@ function createUIServer(options: UIConfigs) {
   const app: Application = express();
   const registerHandler = getRegisterHandler(app, basePath);
 
-  /** log to stdout */
+  /** log to stdout (TensorBoard proxy tokens scrubbed: they are bearer capabilities) */
   app.use((req, res, next) => {
-    console.info(req.method + ' ' + req.originalUrl);
+    const scrubbedUrl = req.originalUrl.replace(
+      /(\/apps\/tensorboard\/proxy\/)[^/\s]+/,
+      '$1***',
+    );
+    console.info(req.method + ' ' + scrubbedUrl);
     next();
   });
 

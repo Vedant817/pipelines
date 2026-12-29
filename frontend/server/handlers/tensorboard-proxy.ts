@@ -30,7 +30,15 @@ const UI_SERVER_ROUTE_PREFIXES = ['/apis', '/apps', '/artifacts', '/k8s', '/syst
 interface TensorboardProxyPayload {
   namespace: string;
   viewerName: string;
+  // Optional for tokens minted before expiry was introduced (rolling
+  // updates); newly minted tokens always carry it and expired tokens are
+  // rejected when present.
+  expiresAtUnixMs?: number;
 }
+
+// Proxy tokens are bearer capabilities within their namespace/viewer scope;
+// keep them short-lived. The UI regenerates the proxy path when rendering.
+const TENSORBOARD_PROXY_TOKEN_TTL_MS = 60 * 60 * 1000;
 
 interface ParsedTensorboardProxyRequest {
   proxyPath: string;
@@ -95,6 +103,7 @@ export function createTensorboardProxyPath(
   const serializedPayload = JSON.stringify({
     namespace,
     viewerName,
+    expiresAtUnixMs: Date.now() + TENSORBOARD_PROXY_TOKEN_TTL_MS,
   } satisfies TensorboardProxyPayload);
   const encodedPayload = Buffer.from(serializedPayload).toString('base64url');
   const signature = signTensorboardProxyPayload(serializedPayload, signingSecret);
@@ -216,9 +225,18 @@ export function parseTensorboardProxyPayload(
     return undefined;
   }
 
+  if (
+    payload.expiresAtUnixMs !== undefined &&
+    (typeof payload.expiresAtUnixMs !== 'number' ||
+      payload.expiresAtUnixMs <= Date.now())
+  ) {
+    return undefined;
+  }
+
   return {
     namespace: payload.namespace,
     viewerName: payload.viewerName,
+    expiresAtUnixMs: payload.expiresAtUnixMs,
   };
 }
 

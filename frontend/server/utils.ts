@@ -346,10 +346,19 @@ export class PreviewStream extends Transform {
     // implements preview - peek must be positive number
     if (peek && peek > 0) {
       let size = 0;
+      let exhausted = false;
       transform = (chunk, _encoding, callback) => {
+        if (exhausted) {
+          // Preview already emitted: drop later chunks entirely instead
+          // of slicing with a negative delta (which spliced chunk starts
+          // into the output and exceeded peek bytes).
+          callback(undefined);
+          return;
+        }
         const delta = peek - size;
         size += chunk.length;
         if (size >= peek) {
+          exhausted = true;
           callback(undefined, chunk.slice(0, delta));
           this.resume(); // do not handle any subsequent data
           return;
