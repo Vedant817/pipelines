@@ -49,7 +49,22 @@ type TaskConfig struct {
 }
 
 func isReservedRuntimeEnvVar(name string) bool {
-	return name == component.EnvPodName || name == component.EnvPodUID || name == component.EnvNamespace
+	if name == component.EnvPodName || name == component.EnvPodUID || name == component.EnvNamespace {
+		return true
+	}
+	// Launcher/runtime-consumed names must not be shadowable by user,
+	// secret/configmap, plugin, or init-container env (e.g. KFP_OUTPUT_FILE
+	// skips command execution in the launcher; ARTIFACT_LOCAL_PATH
+	// redirects artifact roots; retry-tuning envs are unbounded).
+	switch {
+	case name == "KFP_OUTPUT_FILE", name == "ARTIFACT_LOCAL_PATH":
+		return true
+	case strings.HasPrefix(name, "KFP_RUNTIME_RPC_"),
+		strings.HasPrefix(name, "ML_PIPELINE_GRPC_"),
+		strings.HasPrefix(name, "KFP_DEBUG_PAUSE_"):
+		return true
+	}
+	return false
 }
 
 func validateReservedRuntimeEnvVar(name string) error {
@@ -823,8 +838,16 @@ func provisionOutputs(
 	}
 
 	for name := range outputsSpec.GetParameters() {
+		outputFile := path.Clean("/tmp/kfp/outputs/" + name)
+		if !strings.HasPrefix(outputFile, "/tmp/kfp/outputs/") {
+			// Crafted IR parameter names must not escape the outputs
+			// directory. Flatten separators deterministically; the
+			// launcher reads the same ExecutorInput, so the rename is
+			// consistent end to end.
+			outputFile = "/tmp/kfp/outputs/" + strings.ReplaceAll(name, "/", "_")
+		}
 		outputs.Parameters[name] = &pipelinespec.ExecutorInput_OutputParameter{
-			OutputFile: fmt.Sprintf("/tmp/kfp/outputs/%s", name),
+			OutputFile: outputFile,
 		}
 	}
 

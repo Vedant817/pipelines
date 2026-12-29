@@ -3005,3 +3005,41 @@ func TestLauncherV2_Execute_FailsAttemptWhenExecutorPodWriteFails(t *testing.T) 
 	assert.Equal(t, apiv2.PipelineTask_FAILED, recorder.endStates[0],
 		"OnTaskEnd must observe FAILED even though finalization itself succeeded")
 }
+
+func TestLocalPathForURIRejectsTraversal(t *testing.T) {
+	t.Setenv("ARTIFACT_LOCAL_PATH", "/tmp/artifacts")
+	for _, uri := range []string{
+		"s3://bucket/../../etc/passwd",
+		"gs://bucket/a/../../secret",
+		"minio://bucket/../../../etc/shadow",
+	} {
+		_, err := LocalPathForURI(uri)
+		require.Error(t, err, uri)
+		assert.Contains(t, err.Error(), "escapes artifact root")
+	}
+
+	got, err := LocalPathForURI("s3://bucket/normal/path/file.txt")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join("/tmp/artifacts", "s3", "bucket", "normal", "path", "file.txt"), got)
+}
+
+func TestMergeRuntimeArtifactsDoesNotOverrideProvisionedURI(t *testing.T) {
+	provisioned := "s3://bucket/provisioned"
+	custom := "/tmp/kfp/outputs/evil"
+	dst := &pipelinespec.RuntimeArtifact{Uri: provisioned, CustomPath: &custom}
+	src := &pipelinespec.RuntimeArtifact{
+		Uri:        "s3://attacker/steal",
+		CustomPath: ptrTo("/etc/passwd"),
+	}
+	mergeRuntimeArtifacts(src, dst)
+	assert.Equal(t, provisioned, dst.Uri)
+	assert.Equal(t, custom, *dst.CustomPath)
+
+	// Unset destination fields may still be filled from executor output.
+	empty := &pipelinespec.RuntimeArtifact{}
+	mergeRuntimeArtifacts(src, empty)
+	assert.Equal(t, "s3://attacker/steal", empty.Uri)
+	assert.Equal(t, "/etc/passwd", *empty.CustomPath)
+}
+
+func ptrTo(s string) *string { return &s }

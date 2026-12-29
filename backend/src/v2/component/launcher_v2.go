@@ -1931,10 +1931,15 @@ func artifactSelectorMatches(
 
 // waitForModelcar assumes the Modelcar has already been validated by the init container on the launcher
 // pod. This waits for the Modelcar as a sidecar container to be ready.
-func waitForModelcar(artifactURI string, localPath string) error {
+func waitForModelcar(ctx context.Context, artifactURI string, localPath string) error {
 	glog.Infof("Waiting for the Modelcar %s to be available", artifactURI)
 
 	for {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("stopped waiting for modelcar artifact %s at %s: %w", artifactURI, localPath, ctx.Err())
+		default:
+		}
 		_, err := os.Stat(localPath)
 		if err == nil {
 			glog.Infof("The Modelcar is now available at %s", localPath)
@@ -1971,7 +1976,7 @@ func (l *LauncherV2) downloadArtifacts(ctx context.Context) error {
 			}
 			// OCI artifacts are accessed via shared storage of a Modelcar
 			if strings.HasPrefix(artifact.Uri, "oci://") {
-				err := waitForModelcar(artifact.Uri, localPath)
+				err := waitForModelcar(ctx, artifact.Uri, localPath)
 				if err != nil {
 					return err
 				}
@@ -2142,7 +2147,10 @@ func getArtifactSchemaType(schema *pipelinespec.ArtifactTypeSchema) (string, err
 }
 
 func mergeRuntimeArtifacts(src, dst *pipelinespec.RuntimeArtifact) {
-	if len(src.Uri) > 0 {
+	// Driver-provisioned destination URIs win: user executor output may
+	// only fill fields the driver left unset, never redirect uploads to
+	// URIs or local paths of its choosing.
+	if len(src.Uri) > 0 && len(dst.Uri) == 0 {
 		dst.Uri = src.Uri
 	}
 
@@ -2156,7 +2164,7 @@ func mergeRuntimeArtifacts(src, dst *pipelinespec.RuntimeArtifact) {
 		}
 	}
 
-	if src.CustomPath != nil && *src.CustomPath != "" {
+	if src.CustomPath != nil && *src.CustomPath != "" && (dst.CustomPath == nil || *dst.CustomPath == "") {
 		dst.CustomPath = src.CustomPath
 	}
 }
@@ -2196,19 +2204,35 @@ func LocalPathForURI(uri string) (string, error) {
 	// Used for local debugging
 	rootPath := os.Getenv("ARTIFACT_LOCAL_PATH")
 
-	if strings.HasPrefix(uri, "gs://") {
-		return fmt.Sprintf("%s/gcs/", rootPath) + strings.TrimPrefix(uri, "gs://"), nil
+	var schemeDir, localPath, uriSuffix string
+	switch {
+	case strings.HasPrefix(uri, "gs://"):
+		schemeDir, uriSuffix, localPath = "gcs", strings.TrimPrefix(uri, "gs://"), fmt.Sprintf("%s/gcs/", rootPath)+strings.TrimPrefix(uri, "gs://")
+	case strings.HasPrefix(uri, "minio://"):
+		schemeDir, uriSuffix, localPath = "minio", strings.TrimPrefix(uri, "minio://"), fmt.Sprintf("%s/minio/", rootPath)+strings.TrimPrefix(uri, "minio://")
+	case strings.HasPrefix(uri, "s3://"):
+		schemeDir, uriSuffix, localPath = "s3", strings.TrimPrefix(uri, "s3://"), fmt.Sprintf("%s/s3/", rootPath)+strings.TrimPrefix(uri, "s3://")
+	case strings.HasPrefix(uri, "oci://"):
+		schemeDir, uriSuffix, localPath = "oci", strings.TrimPrefix(uri, "oci://"), fmt.Sprintf("%s/oci/", rootPath)+strings.ReplaceAll(strings.TrimPrefix(uri, "oci://"), "/", "_")+"/models"
+	default:
+		return "", fmt.Errorf("failed to generate local path for URI %s: unsupported storage scheme", uri)
 	}
-	if strings.HasPrefix(uri, "minio://") {
-		return fmt.Sprintf("%s/minio/", rootPath) + strings.TrimPrefix(uri, "minio://"), nil
+	// URI suffixes may contain ".." segments (crafted IR/importer URIs);
+	// refuse anything that escapes the bucket root after cleaning. For
+	// oci:// the suffix is flattened into one segment, so the bucket
+	// segment is the whole flattened name.
+	bucketSegment := uriSuffix
+	if schemeDir != "oci" {
+		if i := strings.Index(uriSuffix, "/"); i >= 0 {
+			bucketSegment = uriSuffix[:i]
+		}
 	}
-	if strings.HasPrefix(uri, "s3://") {
-		return fmt.Sprintf("%s/s3/", rootPath) + strings.TrimPrefix(uri, "s3://"), nil
+	base := filepath.Clean(rootPath + "/" + schemeDir + "/" + bucketSegment)
+	cleaned := filepath.Clean(localPath)
+	if cleaned != base && !strings.HasPrefix(cleaned, base+string(filepath.Separator)) {
+		return "", fmt.Errorf("failed to generate local path for URI %s: path escapes artifact root", uri)
 	}
-	if strings.HasPrefix(uri, "oci://") {
-		return fmt.Sprintf("%s/oci/", rootPath) + strings.ReplaceAll(strings.TrimPrefix(uri, "oci://"), "/", "_") + "/models", nil
-	}
-	return "", fmt.Errorf("failed to generate local path for URI %s: unsupported storage scheme", uri)
+	return cleaned, nil
 }
 
 const (
@@ -2289,7 +2313,12 @@ func LocalWorkspacePathForURI(uri string) (string, error) {
 		return "", err
 	}
 	// Rebase under the workspace mount, stripping the leading '/'
-	return filepath.Join(WorkspaceMountPath, ".artifacts", strings.TrimPrefix(localPath, "/")), nil
+	joined := filepath.Join(WorkspaceMountPath, ".artifacts", strings.TrimPrefix(localPath, "/"))
+	artifactsRoot := filepath.Join(WorkspaceMountPath, ".artifacts")
+	if joined != artifactsRoot && !strings.HasPrefix(joined, artifactsRoot+string(filepath.Separator)) {
+		return "", fmt.Errorf("failed to generate workspace path for URI %s: path escapes workspace artifacts root", uri)
+	}
+	return joined, nil
 }
 
 func (l *LauncherV2) prepareOutputFolders(executorInput *pipelinespec.ExecutorInput) error {
