@@ -539,6 +539,39 @@ func TestUploadPipelineVersion_CodeSourceUrl(t *testing.T) {
 	assert.Equal(t, "https://github.com/example/repo", pipelineVersion.CodeSourceUrl)
 }
 
+func TestUploadPipeline_AuthorizesBeforeReadingBody(t *testing.T) {
+	// Regression test: authorization must run before the multipart body is
+	// parsed (FormFile spools large bodies to disk) and the body must be
+	// size-capped. An oversized body from a denied caller must fail with
+	// the authorization error, not a body-read/size error.
+	for _, key := range []string{common.MultiUserMode, common.RequireNamespaceForPipelines, common.KubeflowUserIDHeader, common.PodNamespace} {
+		previous := viper.Get(key)
+		t.Cleanup(func() { viper.Set(key, previous) })
+	}
+	viper.Set(common.PodNamespace, "kfp-system-test")
+	viper.Set(common.MultiUserMode, false)
+	viper.Set(common.KubeflowUserIDHeader, "kubeflow-userid")
+	viper.Set(common.RequireNamespaceForPipelines, false)
+	t.Setenv(common.MaxPipelineUploadBytesEnv, "1024")
+
+	clients, server := setupClientManagerAndServer()
+	t.Cleanup(func() { clients.Close() })
+	clients.SubjectAccessReviewClientFake = &recordingSubjectAccessReviewClient{allowed: false}
+	server = updateClientManager(clients, util.NewFakeUUIDGeneratorOrFatal(fakeVersionUUID, nil))
+	viper.Set(common.MultiUserMode, true)
+
+	buffer, writer := setupWriter("")
+	setWriterWithBuffer("uploadfile", "hello-world.yaml", strings.Repeat("a", 2<<20), writer)
+	request := httptest.NewRequest(http.MethodPost, "/apis/v2/pipelines/upload?name=test-pipeline", bytes.NewReader(buffer.Bytes()))
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	request.Header.Set("kubeflow-userid", common.GetKubeflowUserIDPrefix()+"tenant@example.com")
+	response := httptest.NewRecorder()
+	server.UploadPipeline(response, request)
+
+	assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), "permission to create pipelines.pipelines.kubeflow.org")
+}
+
 func TestUploadPipeline_GetFormFileError(t *testing.T) {
 	_, server := setupClientManagerAndServer()
 	bytesBuffer, writer := setupWriter("I am invalid file")

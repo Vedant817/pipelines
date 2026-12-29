@@ -85,6 +85,35 @@ type PipelineUploadServer struct {
 // endpoint to the HTTP endpoint.
 // See https://github.com/grpc-ecosystem/grpc-gateway/issues/500
 // Thus we create the HTTP endpoint directly and using swagger to auto generate the HTTP client.
+
+// pipelineUploadMultipartOverheadBytes bounds multipart framing around the
+// uploaded file, so the request-body cap can sit above the file-size limit
+// without letting FormFile spool unbounded bodies to disk.
+const pipelineUploadMultipartOverheadBytes = 1 << 20
+
+// limitUploadBody caps the multipart request body before FormFile parses
+// it, so spooling stays bounded even for callers that fail authorization.
+// It reports false (having written the response) when limits cannot be read.
+func (s *PipelineUploadServer) limitUploadBody(w http.ResponseWriter, r *http.Request) bool {
+	limits, err := common.GetPipelineSizeLimits()
+	if err != nil {
+		glog.Errorf("Failed to read pipeline size limits: %v", err)
+		s.writeErrorToResponse(w, http.StatusInternalServerError, errors.New("Failed to read pipeline from file"))
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, int64(limits.UploadBytes)+pipelineUploadMultipartOverheadBytes)
+	return true
+}
+
+// removeMultipartTempFiles deletes spool files created by FormFile. Defer
+// it before the file.Close defer so LIFO order closes first (required on
+// Windows, where open temp files cannot be deleted).
+func removeMultipartTempFiles(r *http.Request) {
+	if r.MultipartForm != nil {
+		_ = r.MultipartForm.RemoveAll()
+	}
+}
+
 func (s *PipelineUploadServer) UploadPipeline(w http.ResponseWriter, r *http.Request) {
 	if s.options.CollectMetrics {
 		uploadPipelineRequests.Inc()
@@ -92,29 +121,19 @@ func (s *PipelineUploadServer) UploadPipeline(w http.ResponseWriter, r *http.Req
 	}
 
 	glog.Infof("Upload pipeline called")
-	file, header, err := r.FormFile(FormFileKey)
-	if err != nil {
-		glog.Errorf("Failed to read pipeline from file: %v", err)
-		s.writePipelineReadError(w, err, "Failed to read pipeline from file")
-		return
-	}
-	defer file.Close()
-
-	pipelineFile, err := ReadPipelineFileWithConfiguredLimits(header.Filename, file)
-	if err != nil {
-		glog.Errorf("Failed to read a pipeline spec file: %v", err)
-		s.writePipelineReadError(w, err, "Failed to read a pipeline spec file")
+	if !s.limitUploadBody(w, r) {
 		return
 	}
 
+	// Authorize before parsing the multipart body: FormFile spools large
+	// uploads to disk, which must not happen for unauthorized callers.
 	pipelineNamespace := r.URL.Query().Get(NamespaceStringQuery)
 	if err := validation.ValidateFieldLength("Pipeline", "Namespace", pipelineNamespace); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	pipelineNamespace = s.resourceManager.ReplaceNamespace(pipelineNamespace)
-	err = validation.ValidateNamespaceRequired(pipelineNamespace)
-	if err != nil {
+	if err := validation.ValidateNamespaceRequired(pipelineNamespace); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -122,10 +141,25 @@ func (s *PipelineUploadServer) UploadPipeline(w http.ResponseWriter, r *http.Req
 		Namespace: pipelineNamespace,
 		Verb:      common.RbacResourceVerbCreate,
 	}
-	err = s.canUploadVersionedPipeline(r, resourceAttributes)
-	if err != nil {
+	if err := s.canUploadVersionedPipeline(r, resourceAttributes); err != nil {
 		glog.Errorf("Failed to create a pipeline due to authorization error: %v", err)
 		s.writeErrorToResponse(w, http.StatusBadRequest, pipelineUploadAuthorizationError(err, resourceAttributes.Namespace, s.resourceManager.IsEmptyNamespace(pipelineNamespace)))
+		return
+	}
+
+	file, header, err := r.FormFile(FormFileKey)
+	if err != nil {
+		glog.Errorf("Failed to read pipeline from file: %v", err)
+		s.writePipelineReadError(w, err, "Failed to read pipeline from file")
+		return
+	}
+	defer removeMultipartTempFiles(r)
+	defer file.Close()
+
+	pipelineFile, err := ReadPipelineFileWithConfiguredLimits(header.Filename, file)
+	if err != nil {
+		glog.Errorf("Failed to read a pipeline spec file: %v", err)
+		s.writePipelineReadError(w, err, "Failed to read a pipeline spec file")
 		return
 	}
 
@@ -227,24 +261,51 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 	}
 
 	glog.Infof("Upload pipeline version called")
+	if !s.limitUploadBody(w, r) {
+		return
+	}
+
+	pipelineID := r.URL.Query().Get(PipelineKey)
+	if pipelineID == "" {
+		glog.Errorf("Failed to create a pipeline version. Error reading pipeline id")
+		s.writeErrorToResponse(w, http.StatusBadRequest, errors.New("Failed to create a pipeline version"))
+		return
+	}
+
+	// Authorize before parsing the multipart body (see UploadPipeline).
+	namespace, err := s.resourceManager.FetchNamespaceFromPipelineId(pipelineID)
+	if err != nil {
+		publicErr := parentLookupError("pipeline", err)
+		s.writeErrorToResponse(w, runtime.HTTPStatusFromCode(publicErr.ExternalStatusCode()), publicErr)
+		return
+	}
+	if err := validation.ValidateNamespaceRequired(namespace); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	resourceAttributes := &authorizationv1.ResourceAttributes{
+		Namespace: namespace,
+		Verb:      common.RbacResourceVerbCreate,
+	}
+	if err := s.canUploadVersionedPipeline(r, resourceAttributes); err != nil {
+		glog.Errorf("Failed to create a pipeline version. Authorization error: %v", err)
+		s.writeErrorToResponse(w, http.StatusBadRequest, pipelineUploadAuthorizationError(err, resourceAttributes.Namespace, s.resourceManager.IsEmptyNamespace(namespace)))
+		return
+	}
+
 	file, header, err := r.FormFile(FormFileKey)
 	if err != nil {
 		glog.Errorf("Failed to create a pipeline version. Error parsing pipeline spec filename: %v", err)
 		s.writePipelineReadError(w, err, "Failed to create a pipeline version")
 		return
 	}
+	defer removeMultipartTempFiles(r)
 	defer file.Close()
 
 	pipelineFile, err := ReadPipelineFileWithConfiguredLimits(header.Filename, file)
 	if err != nil {
 		glog.Errorf("Failed to create a pipeline version. Error reading pipeline spec file: %v", err)
 		s.writePipelineReadError(w, err, "Failed to create a pipeline version")
-		return
-	}
-	pipelineID := r.URL.Query().Get(PipelineKey)
-	if pipelineID == "" {
-		glog.Errorf("Failed to create a pipeline version. Error reading pipeline id")
-		s.writeErrorToResponse(w, http.StatusBadRequest, errors.New("Failed to create a pipeline version"))
 		return
 	}
 
@@ -260,30 +321,6 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 	// Validate PipelineVersion name length
 	if err := validation.ValidateFieldLength("PipelineVersion", "Name", pipelineVersionName); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	namespace, err := s.resourceManager.FetchNamespaceFromPipelineId(pipelineID)
-	if err != nil {
-		publicErr := parentLookupError("pipeline", err)
-		s.writeErrorToResponse(w, runtime.HTTPStatusFromCode(publicErr.ExternalStatusCode()), publicErr)
-		return
-	}
-
-	err = validation.ValidateNamespaceRequired(namespace)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	resourceAttributes := &authorizationv1.ResourceAttributes{
-		Namespace: namespace,
-		Verb:      common.RbacResourceVerbCreate,
-	}
-	err = s.canUploadVersionedPipeline(r, resourceAttributes)
-	if err != nil {
-		glog.Errorf("Failed to create a pipeline version. Authorization error: %v", err)
-		s.writeErrorToResponse(w, http.StatusBadRequest, pipelineUploadAuthorizationError(err, resourceAttributes.Namespace, s.resourceManager.IsEmptyNamespace(namespace)))
 		return
 	}
 
