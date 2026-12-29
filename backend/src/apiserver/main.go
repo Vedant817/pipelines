@@ -23,7 +23,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"net/http"
 	"os"
@@ -486,6 +485,24 @@ func isPipelineUpdatePath(path string) bool {
 	return strings.HasPrefix(path, canonicalAPIPath+"/pipelines/")
 }
 
+// grpcRecvLimit bounds inbound gRPC message size from the
+// operator-configured pipeline size ceilings, plus slack for non-spec
+// fields and derived manifests (e.g. workflow reports). Startup validates
+// the limit configuration (see main), so errors here fall back to the
+// maximum operator-configurable ceilings.
+func grpcRecvLimit() int {
+	limits, err := common.GetPipelineSizeLimits()
+	if err != nil {
+		glog.Errorf("Failed to read pipeline size limits, using maximum ceilings: %v", err)
+		return 2*common.MaximumPipelineSizeBytes + (32 << 20)
+	}
+	largest := limits.SpecBytes
+	if limits.UploadBytes > largest {
+		largest = limits.UploadBytes
+	}
+	return 2*largest + (32 << 20)
+}
+
 func startRPCServer(resourceManager *resource.ResourceManager, tlsCfg *tls.Config) {
 	var s *grpc.Server
 
@@ -504,14 +521,14 @@ func startRPCServer(resourceManager *resource.ResourceManager, tlsCfg *tls.Confi
 				grpc_prometheus.UnaryServerInterceptor,
 				apiServerInterceptor,
 			),
-			grpc.MaxRecvMsgSize(math.MaxInt32),
+			grpc.MaxRecvMsgSize(grpcRecvLimit()),
 		)
 	} else {
 		glog.Info("Starting RPC server")
 		s = grpc.NewServer(grpc.ChainUnaryInterceptor(
 			grpc_prometheus.UnaryServerInterceptor,
 			apiServerInterceptor,
-		), grpc.MaxRecvMsgSize(math.MaxInt32))
+		), grpc.MaxRecvMsgSize(grpcRecvLimit()))
 	}
 
 	listener, err := net.Listen("tcp", *rpcPortFlag)
@@ -766,12 +783,12 @@ func registerHTTPHandlerFromEndpoint(ctx context.Context, handler RegisterHttpHa
 	endpoint := "localhost" + *rpcPortFlag
 	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(math.MaxInt32)),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(grpcRecvLimit())),
 	}
 	if tlsCfg != nil {
 		opts = []grpc.DialOption{
 			grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
-			grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(math.MaxInt32)),
+			grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(grpcRecvLimit())),
 		}
 	}
 	if err := handler(ctx, mux, endpoint, opts); err != nil {

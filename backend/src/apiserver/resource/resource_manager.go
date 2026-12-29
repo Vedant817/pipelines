@@ -3706,7 +3706,17 @@ func (r *ResourceManager) fetchTemplateFromPipelineSpec(ctx context.Context, pip
 		}
 		manifest = string(tempBytes)
 	} else {
-		// Read the provided manifest and fail if it is empty
+		// Read the provided manifest and fail if it is empty. Enforce the
+		// same spec-size ceiling as the object-store path above: inline
+		// manifests arrive inside gRPC/HTTP messages whose transport caps
+		// are much larger than the spec limit.
+		limits, err := common.GetPipelineSizeLimits()
+		if err != nil {
+			return nil, "", util.NewInternalServerError(err, "Invalid pipeline size limit configuration")
+		}
+		if len(pipelineSpec.PipelineSpecManifest) > limits.SpecBytes {
+			return nil, "", common.NewSizeLimitError("pipeline_spec", int64(limits.SpecBytes), common.MaxPipelineSpecBytesEnv)
+		}
 		manifest = string(pipelineSpec.PipelineSpecManifest)
 		if manifest == "" {
 			return nil, "", util.NewInvalidInputError("Failed to fetch a template with an empty pipeline spec manifest")
