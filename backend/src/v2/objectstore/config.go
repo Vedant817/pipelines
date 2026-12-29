@@ -84,10 +84,13 @@ func (b *Config) bucketURL() string {
 	// append prefix=b.prefix to existing queryString
 	q := b.QueryString
 	if len(b.Prefix) > 0 {
+		// Escape the prefix so a value containing '&' or '=' cannot inject
+		// additional query parameters (e.g. endpoint=) into the bucket URL.
+		escapedPrefix := url.QueryEscape(b.Prefix)
 		if len(q) > 0 {
-			q = q + "&prefix=" + b.Prefix
+			q = q + "&prefix=" + escapedPrefix
 		} else {
-			q = "?prefix=" + b.Prefix
+			q = "?prefix=" + escapedPrefix
 		}
 	}
 

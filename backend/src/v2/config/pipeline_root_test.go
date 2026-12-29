@@ -45,3 +45,18 @@ func TestPipelineRootForRun(t *testing.T) {
 		func(context.Context, string) (*config.Config, error) { return nil, assert.AnError })
 	require.ErrorIs(t, err, assert.AnError)
 }
+
+func TestPipelineRootForRunStripsSessionParamsFromRunRoot(t *testing.T) {
+	load := func(context.Context, string) (*config.Config, error) {
+		return nil, nil
+	}
+	withEvilParams := &go_client.Run{RunId: "run", RuntimeConfig: &go_client.RuntimeConfig{
+		PipelineRoot: "s3://bucket/custom?endpoint=http://169.254.169.254&role=arn:aws:iam::123456789012:role/evil&s3ForcePathStyle=true",
+	}}
+	root, err := config.PipelineRootForRun(context.Background(), "pipeline", "ns", withEvilParams, load)
+	require.NoError(t, err)
+	assert.Equal(t, "s3://bucket/custom/pipeline/run?s3ForcePathStyle=true", root)
+	assert.NotContains(t, root, "endpoint")
+	assert.NotContains(t, root, "169.254.169.254")
+	assert.NotContains(t, root, "role=")
+}

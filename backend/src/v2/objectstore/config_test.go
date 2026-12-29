@@ -20,6 +20,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestBucketURLEscapesPrefix(t *testing.T) {
+	c := Config{Scheme: "s3://", BucketName: "bucket", Prefix: "a&endpoint=http://evil.example"}
+	got := c.BucketURL()
+	assert.Contains(t, got, "prefix=a%26endpoint%3Dhttp%3A%2F%2Fevil.example")
+	assert.NotContains(t, got, "&endpoint=")
+}
+
 func TestHasStructuredS3Settings(t *testing.T) {
 	assert.False(t, HasStructuredS3Settings(map[string]string{}))
 

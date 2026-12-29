@@ -17,6 +17,7 @@ package config
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -301,7 +302,11 @@ func ClusterLauncherConfigLoader(k8sClient kubernetes.Interface) LauncherConfigL
 func PipelineRootForRun(ctx context.Context, pipelineName, namespace string, run *go_client.Run, load LauncherConfigLoader) (string, error) {
 	var pipelineRoot string
 	if run.RuntimeConfig != nil && run.RuntimeConfig.PipelineRoot != "" {
-		pipelineRoot = run.RuntimeConfig.PipelineRoot
+		var err error
+		pipelineRoot, err = stripRunRootSessionParams(run.RuntimeConfig.PipelineRoot)
+		if err != nil {
+			return "", err
+		}
 		glog.Infof("PipelineRoot=%q from runtime config will be used.", pipelineRoot)
 	} else {
 		cfg, err := load(ctx, namespace)
@@ -314,6 +319,24 @@ func PipelineRootForRun(ctx context.Context, pipelineName, namespace string, run
 
 	pipelineRootAppended := util.GenerateOutputURI(pipelineRoot, []string{pipelineName, run.RunId}, true)
 	return pipelineRootAppended, nil
+}
+
+// stripRunRootSessionParams removes s3blob session parameters (endpoint,
+// role) from a caller-supplied pipeline root. Run submitters must not be
+// able to redirect credentialled object-store calls to arbitrary endpoints
+// or assume other roles via query parameters. Operator-configured roots
+// (launcher ConfigMap default) keep full parameter support for custom
+// object stores.
+func stripRunRootSessionParams(root string) (string, error) {
+	parsed, err := url.Parse(root)
+	if err != nil {
+		return "", fmt.Errorf("invalid pipeline root %q: %w", root, err)
+	}
+	query := parsed.Query()
+	query.Del("endpoint")
+	query.Del("role")
+	parsed.RawQuery = query.Encode()
+	return parsed.String(), nil
 }
 
 func getDefaultMinioSessionInfo() (objectstore.SessionInfo, error) {
