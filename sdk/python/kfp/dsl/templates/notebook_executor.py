@@ -29,6 +29,11 @@ def __kfp_write_parameters_cell(nb, params):
     # Build the injected parameters cell
     assignments = []
     for key, value in params.items():
+        if not key.isidentifier():
+            raise ValueError(
+                f'Notebook parameter name {key!r} is not a valid Python '
+                'identifier and cannot be injected as an assignment.'
+            )
         serialized = json.dumps(value)
         assignments.append(key + ' = json.loads(' + repr(serialized) + ')')
     source = 'import json\n' + '\n'.join(assignments) + '\n'
@@ -242,8 +247,8 @@ def get_notebook_executor_source(
     functions_code = (
         streaming_client_source + '\n' + '\n'.join(function_sources)
     )
-    return f"""__KFP_EMBEDDED_ARCHIVE_B64 = '{archive_b64_placeholder}'
-__KFP_NOTEBOOK_REL_PATH = '{notebook_relpath_placeholder}'
+    return f"""__KFP_EMBEDDED_ARCHIVE_B64 = {archive_b64_placeholder!r}
+__KFP_NOTEBOOK_REL_PATH = {notebook_relpath_placeholder!r}
 
 import base64 as __kfp_b64
 import gzip as __kfp_gzip
@@ -261,7 +266,12 @@ __KFP_EMBEDDED_ASSET_DIR = __kfp_tmpdir.name
 try:
     __kfp_bytes = __kfp_b64.b64decode(__KFP_EMBEDDED_ARCHIVE_B64.encode('ascii'))
     with __kfp_tarfile.open(fileobj=__kfp_io.BytesIO(__kfp_bytes), mode='r:gz') as __kfp_tar:
-        __kfp_tar.extractall(path=__KFP_EMBEDDED_ASSET_DIR)
+        try:
+            __kfp_tar.extractall(path=__KFP_EMBEDDED_ASSET_DIR, filter='data')
+        except TypeError:
+            # Python <3.11.4 lacks extraction filters; archives here are
+            # produced by the compiler's symlink-checked tar creation.
+            __kfp_tar.extractall(path=__KFP_EMBEDDED_ASSET_DIR)
     print(f'[KFP] Notebook archive extracted to: {{__KFP_EMBEDDED_ASSET_DIR}}', flush=True)
 except Exception as __kfp_e:
     raise RuntimeError(f'Failed to extract embedded notebook archive: {{__kfp_e}}')

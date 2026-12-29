@@ -194,7 +194,7 @@ def make_pip_install_command(
     index_url_options: str,
 ) -> str:
     concat_package_list = ' '.join(
-        [repr(str(package)) for package in install_parts]
+        [shlex.quote(str(package)) for package in install_parts]
     )
     return f'python3 -m pip install --quiet --no-warn-script-location {index_url_options}{concat_package_list}'
 
@@ -838,7 +838,7 @@ def _generate_shared_extraction_helper(
     """
     file_assignment = ''
     if file_basename:
-        file_assignment = f"\n__KFP_EMBEDDED_ASSET_FILE = __kfp_os.path.join(__KFP_EMBEDDED_ASSET_DIR, '{file_basename}')\n"
+        file_assignment = f"\n__KFP_EMBEDDED_ASSET_FILE = __kfp_os.path.join(__KFP_EMBEDDED_ASSET_DIR, {file_basename!r})\n"
     return f"""__KFP_EMBEDDED_ARCHIVE_B64 = '{embedded_archive_b64}'
 
 import base64 as __kfp_b64
@@ -854,7 +854,12 @@ __KFP_EMBEDDED_ASSET_DIR = __kfp_tmpdir.name
 try:
     __kfp_bytes = __kfp_b64.b64decode(__KFP_EMBEDDED_ARCHIVE_B64.encode('ascii'))
     with __kfp_tarfile.open(fileobj=__kfp_io.BytesIO(__kfp_bytes), mode='r:gz') as __kfp_tar:
-        __kfp_tar.extractall(path=__KFP_EMBEDDED_ASSET_DIR)
+        try:
+            __kfp_tar.extractall(path=__KFP_EMBEDDED_ASSET_DIR, filter='data')
+        except TypeError:
+            # Python <3.11.4 lacks extraction filters; archives here are
+            # produced by the compiler's symlink-checked tar creation.
+            __kfp_tar.extractall(path=__KFP_EMBEDDED_ASSET_DIR)
 except Exception as __kfp_e:
     raise RuntimeError(f'Failed to extract embedded archive: {{__kfp_e}}')
 

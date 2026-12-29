@@ -332,6 +332,14 @@ class ComponentBuilder:
         dependency_urls = list(self._pip_index_urls or [])
         for component in self._components:
             dependency_urls.extend(component.packages_to_install or [])
+        # Newlines would inject extra lines (pip requirements options such
+        # as --extra-index-url) into generated build files.
+        if any('\n' in value or '\r' in value for value in dependency_urls):
+            raise click.ClickException(
+                'Component dependency values containing newlines cannot be '
+                'written to generated build files. Remove line breaks from '
+                'packages_to_install entries.'
+            )
         if any(_has_unsafe_dependency_url(value) for value in dependency_urls):
             raise click.ClickException(
                 'Component dependency URLs with embedded credentials, query '
@@ -374,6 +382,13 @@ class ComponentBuilder:
         config.save()
 
     def maybe_generate_dockerfile(self, overwrite_dockerfile: bool = False):
+        # The base image is interpolated into a FROM line: whitespace or
+        # newlines would inject additional Dockerfile instructions.
+        if any(char.isspace() for char in self._base_image):
+            raise click.ClickException(
+                'Component base_image cannot contain whitespace; it is '
+                'written verbatim into the generated Dockerfile FROM line.'
+            )
         index_urls_options = component_factory.make_index_url_options(
             self._pip_index_urls, self._pip_trusted_hosts
         )

@@ -238,6 +238,17 @@ class TestGetPackagesToInstallCommand(unittest.TestCase):
         )
         self.assertEqual(result, expected)
 
+    def test_make_pip_install_command_shell_quotes_packages(self):
+        import shlex
+
+        evil_package = "pkg'$(touch pwned)"
+        command = component_factory.make_pip_install_command(
+            [evil_package], ''
+        )
+        # The package round-trips as a single shell token: no unquoted
+        # break-out into command substitution.
+        self.assertIn(evil_package, shlex.split(command))
+
     def test_shell_quoted_index_url_survives_sh_c_wrapping(self):
         url = 'https://packages.example.com/simple?token=abc&region=us'
 
