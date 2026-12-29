@@ -575,12 +575,22 @@ func (c *workflowCompiler) getTaskRetryParametersWithValues(task *pipelinespec.P
 	if retryPolicy == nil {
 		return []wfapi.Parameter{}
 	}
+	// Bound the retry count passed to Argo so crafted specs cannot
+	// request unbounded retry loops.
+	maxRetryCount := retryPolicy.GetMaxRetryCount()
+	if maxRetryCount < 0 {
+		glog.Warningf("Invalid retry max count %d for task %q; clamping to 0", maxRetryCount, task.GetTaskInfo().GetName())
+		maxRetryCount = 0
+	} else if maxRetryCount > 1000 {
+		glog.Warningf("Retry max count %d for task %q exceeds 1000; clamping", maxRetryCount, task.GetTaskInfo().GetName())
+		maxRetryCount = 1000
+	}
 	// Create slice of all non-nil retryPolicy fields.
 	parameters := append(
 		[]wfapi.Parameter{},
 		wfapi.Parameter{
 			Name:  paramRetryMaxCount,
-			Value: wfapi.AnyStringPtr(retryPolicy.MaxRetryCount),
+			Value: wfapi.AnyStringPtr(maxRetryCount),
 		})
 	if retryPolicy.GetBackoffDuration() != nil {
 		retryBackOffDuration := wfapi.AnyStringPtr(retryPolicy.GetBackoffDuration().Seconds)

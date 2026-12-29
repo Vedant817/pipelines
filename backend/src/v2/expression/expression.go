@@ -70,6 +70,10 @@ func New() (*Expr, error) {
 	return &Expr{selectEnv: selectEnv, conditionEnv: conditionEnv}, nil
 }
 
+// maxCELCost bounds per-evaluation CEL execution cost so pathological
+// expressions cannot burn driver CPU unboundedly.
+const maxCELCost = 1_000_000
+
 // Select from a protobuf.Value using a CEL expression.
 // Fields of protobuf.Value can be directly referenced in the select expression.
 func (e *Expr) Select(v *structpb.Value, expr string) (*structpb.Value, error) {
@@ -82,7 +86,7 @@ func (e *Expr) Select(v *structpb.Value, expr string) (*structpb.Value, error) {
 			Operator: parseJsonCelOverloadID,
 			Unary:    celParseJson,
 		},
-	))
+	), cel.CostLimit(maxCELCost))
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +145,7 @@ func (e *Expr) Condition(input *pipelinespec.ExecutorInput, condition string) (b
 			Operator: parseJsonCelOverloadID,
 			Unary:    celParseJson,
 		},
-	))
+	), cel.CostLimit(maxCELCost))
 	if err != nil {
 		return false, err
 	}

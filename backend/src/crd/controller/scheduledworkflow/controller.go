@@ -440,7 +440,10 @@ func (c *Controller) processNextWorkItem() bool {
 
 		// Run the syncHandler, passing it the namespace/name string of the
 		// ScheduledWorkflow to be synced.
-		ctx := context.Background()
+		// Bound each sync attempt so a wedged API server cannot park both
+		// workers indefinitely.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
 		syncAgain, retryOnError, swf, syncError := c.syncHandler(ctx, key)
 		err = syncError
 		if err != nil && retryOnError {

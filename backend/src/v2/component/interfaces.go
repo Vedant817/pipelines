@@ -110,7 +110,7 @@ func (f *OSFileSystem) Stat(name string) (fs.FileInfo, error) {
 type RealCommandExecutor struct{}
 
 func (e *RealCommandExecutor) Run(ctx context.Context, cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	command := exec.Command(cmd, args...)
+	command := exec.CommandContext(ctx, cmd, args...)
 	command.Stdin = stdin
 	command.Stdout = stdout
 	command.Stderr = stderr

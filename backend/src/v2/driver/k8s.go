@@ -1028,6 +1028,9 @@ func extendPodSpecPatch(
 			if envVar.GetName() == "" {
 				return fmt.Errorf("init container %q has an environment variable with an empty name", initContainer.GetName())
 			}
+			if err := validateReservedRuntimeEnvVar(envVar.GetName()); err != nil {
+				return fmt.Errorf("init container %q: %w", initContainer.GetName(), err)
+			}
 			k8sInitContainer.Env = append(k8sInitContainer.Env, k8score.EnvVar{
 				Name:  envVar.GetName(),
 				Value: envVar.GetValue(),
