@@ -274,6 +274,24 @@ func Container(ctx context.Context, opts common.Options, clientManager client_ma
 		inputParams = parentTask.GetInputs().GetParameters()
 	}
 
+	dispatcher := opts.PluginDispatcher
+	if dispatcher == nil {
+		dispatcher = plugins.NoOpDispatcher{}
+	}
+	taskPluginInfo := &plugins.TaskInfo{Name: opts.TaskName}
+	// Retrieve plugin env vars before fingerprinting so they are part of
+	// the cache identity (see getFingerPrint in cache.go).
+	pluginEnvVars, err := dispatcher.RetrieveUserContainerEnvVars(taskPluginInfo)
+	if err != nil {
+		return execution, err
+	}
+	for _, envVar := range pluginEnvVars {
+		if err := validateReservedRuntimeEnvVar(envVar.Name); err != nil {
+			return execution, err
+		}
+	}
+	opts.PluginEnvVars = pluginEnvVars
+
 	// Generate a fingerprint and check if we have a cache hit.
 	var fingerPrint string
 	var cachedTask *apiV2.PipelineTask
@@ -323,12 +341,7 @@ func Container(ctx context.Context, opts common.Options, clientManager client_ma
 		taskToCreate.CacheFingerprint = fingerPrint
 	}
 
-	dispatcher := opts.PluginDispatcher
-	if dispatcher == nil {
-		dispatcher = plugins.NoOpDispatcher{}
-	}
 	applyParentPluginCustomProperties(dispatcher, opts.ParentTask)
-	taskPluginInfo := &plugins.TaskInfo{Name: opts.TaskName}
 	pluginStarted := false
 	pluginStartResult, dispatchErr := dispatcher.OnTaskStart(ctx, taskPluginInfo)
 	if dispatchErr != nil {
@@ -505,10 +518,7 @@ func Container(ctx context.Context, opts common.Options, clientManager client_ma
 		return execution, nil
 	}
 
-	pluginEnvVars, err := dispatcher.RetrieveUserContainerEnvVars(taskPluginInfo)
-	if err != nil {
-		return execution, err
-	}
+	// pluginEnvVars was retrieved before fingerprinting (above).
 
 	taskConfig := &TaskConfig{}
 	podSpec, driverErr := initPodSpecPatch(

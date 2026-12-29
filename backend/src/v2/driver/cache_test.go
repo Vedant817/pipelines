@@ -24,11 +24,13 @@ import (
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/v2/driver/common"
+	"github.com/kubeflow/pipelines/kubernetes_platform/go/kubernetesplatform"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/yaml"
 )
 
@@ -632,4 +634,96 @@ func TestGetFingerPrintCustomCacheKeyStillScopesByComponent(t *testing.T) {
 	assert.Equal(t, "ad05e747b67b95e4fc4ce080cdb5850f89744360a85753b90a1a434d46dedd2e", fingerprintA)
 	assert.Equal(t, "3b3a067cac2d9161742542c6afa8a1291699e27c637dd0d5d66cd8b2bdc5ab76", fingerprintB)
 	assert.NotEqual(t, fingerprintA, fingerprintB)
+}
+
+func fingerprintTestOpts() common.Options {
+	return common.Options{
+		Component: &pipelinespec.ComponentSpec{
+			OutputDefinitions: &pipelinespec.ComponentOutputsSpec{
+				Parameters: map[string]*pipelinespec.ComponentOutputsSpec_ParameterSpec{
+					"out": {ParameterType: pipelinespec.ParameterType_STRING},
+				},
+			},
+		},
+		Container: &pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec{
+			Image:   "python:3.11",
+			Command: []string{"python", "main.py"},
+		},
+		Task: &pipelinespec.PipelineTaskSpec{
+			CachingOptions: &pipelinespec.PipelineTaskSpec_CachingOptions{EnableCache: true},
+		},
+	}
+}
+
+// Tasks differing only in Kubernetes executor config (secret bindings) must
+// not share a fingerprint: previously the second run silently reused the
+// first run's outputs produced with a different secret.
+func TestGetFingerPrintConsidersKubernetesExecutorConfig(t *testing.T) {
+	executorInput := &pipelinespec.ExecutorInput{
+		Inputs: &pipelinespec.ExecutorInput_Inputs{
+			ParameterValues: map[string]*structpb.Value{"in": structpb.NewStringValue("v")},
+		},
+	}
+	withSecret := func(secretName string) common.Options {
+		opts := fingerprintTestOpts()
+		opts.KubernetesExecutorConfig = &kubernetesplatform.KubernetesExecutorConfig{
+			SecretAsEnv: []*kubernetesplatform.SecretAsEnv{{SecretName: secretName}},
+		}
+		return opts
+	}
+	fpA, err := getFingerPrint(withSecret("secret-a"), executorInput, nil)
+	require.NoError(t, err)
+	fpA2, err := getFingerPrint(withSecret("secret-a"), executorInput, nil)
+	require.NoError(t, err)
+	fpB, err := getFingerPrint(withSecret("secret-b"), executorInput, nil)
+	require.NoError(t, err)
+	assert.Equal(t, fpA, fpA2)
+	assert.NotEqual(t, fpA, fpB)
+
+	noConfig, err := getFingerPrint(fingerprintTestOpts(), executorInput, nil)
+	require.NoError(t, err)
+	assert.NotEqual(t, noConfig, fpA)
+}
+
+// Plugin-injected env vars are part of the effective execution and must be
+// part of the cache identity.
+func TestGetFingerPrintConsidersPluginEnvVars(t *testing.T) {
+	executorInput := &pipelinespec.ExecutorInput{
+		Inputs: &pipelinespec.ExecutorInput_Inputs{
+			ParameterValues: map[string]*structpb.Value{"in": structpb.NewStringValue("v")},
+		},
+	}
+	withPluginEnv := func(value string) common.Options {
+		opts := fingerprintTestOpts()
+		opts.PluginEnvVars = []corev1.EnvVar{{Name: "PLUGIN_MODE", Value: value}}
+		return opts
+	}
+	fpA, err := getFingerPrint(withPluginEnv("a"), executorInput, nil)
+	require.NoError(t, err)
+	fpB, err := getFingerPrint(withPluginEnv("b"), executorInput, nil)
+	require.NoError(t, err)
+	assert.NotEqual(t, fpA, fpB)
+}
+
+// Custom cache keys are scoped by pipeline name, like automatic
+// fingerprints, so same-named components in different pipelines do not
+// silently share cached outputs.
+func TestGetFingerPrintCustomCacheKeyScopesByPipeline(t *testing.T) {
+	withPipeline := func(name string) common.Options {
+		return common.Options{
+			PipelineName: name,
+			Task: &pipelinespec.PipelineTaskSpec{
+				ComponentRef: &pipelinespec.ComponentRef{Name: "my-component"},
+				CachingOptions: &pipelinespec.PipelineTaskSpec_CachingOptions{
+					EnableCache: true,
+					CacheKey:    "shared-custom-key",
+				},
+			},
+		}
+	}
+	fpA, err := getFingerPrint(withPipeline("pipeline-a"), &pipelinespec.ExecutorInput{}, nil)
+	require.NoError(t, err)
+	fpB, err := getFingerPrint(withPipeline("pipeline-b"), &pipelinespec.ExecutorInput{}, nil)
+	require.NoError(t, err)
+	assert.NotEqual(t, fpA, fpB)
 }

@@ -28,6 +28,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/v2/config"
 	"github.com/kubeflow/pipelines/kubernetes_platform/go/kubernetesplatform"
 	"google.golang.org/protobuf/types/known/structpb"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -63,6 +64,11 @@ type Options struct {
 
 	// optional, allows to specify kubernetes-specific executor config
 	KubernetesExecutorConfig *kubernetesplatform.KubernetesExecutorConfig
+
+	// optional, env vars injected by task plugins into the user container.
+	// Set by the container driver before fingerprinting so plugin env is
+	// part of the cache identity.
+	PluginEnvVars []corev1.EnvVar
 
 	// optional, required only if the {{$.pipeline_job_resource_name}} placeholder is used or the run uses a workspace.
 	// The compiler always emits this flag.
