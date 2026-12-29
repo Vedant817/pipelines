@@ -15,7 +15,6 @@
 
 import argparse
 import ast
-from distutils import util as distutil  # pytype: disable=import-error
 import inspect
 import json
 import os
@@ -170,6 +169,16 @@ def make_output(output_object: Any) -> str:
 T = TypeVar('T')
 
 
+def _strtobool(value: str) -> bool:
+  """Vendored distutils.util.strtobool (distutils removed in Python 3.12)."""
+  lowered = value.lower()
+  if lowered in ('y', 'yes', 't', 'true', 'on', '1'):
+    return True
+  if lowered in ('n', 'no', 'f', 'false', 'off', '0'):
+    return False
+  raise ValueError(f'invalid truth value {value!r}')
+
+
 def cast(value: str, annotation_type: Type[T]) -> T:
   """Casts a value to the annotation type.
 
@@ -183,7 +192,7 @@ def cast(value: str, annotation_type: Type[T]) -> T:
       An instance of annotation_type value.
   """
   if annotation_type is bool:
-    return bool(distutil.strtobool(value))  # pyrefly: ignore[bad-return]
+    return _strtobool(value)
   return annotation_type(value)  # pyrefly: ignore[bad-argument-count]
 
 
@@ -227,7 +236,6 @@ def prepare_parameters(
         # a String. Using ast.literal_eval to attempt to convert the
         # str back to a python List.
         value = ast.literal_eval(value)
-        print(f'Conversion for value succeeded for value: {value}')
       except:
         # The input was actually a String and not a List,
         # no additional transformations are required.
@@ -275,12 +283,13 @@ def runner(cls_name, method_name, executor_input, kwargs):
   with execution_context.ExecutionContext(
       on_cancel=getattr(obj, 'cancel', None)
   ):
+    # Log parameter names only: values may be secret-valued.
     print(
         f'method:{method} is being called with parameters'
-        f' {serialized_args[METHOD_KEY]}'
+        f' {sorted(serialized_args[METHOD_KEY])}'
     )
     output = method(**serialized_args[METHOD_KEY])
-    print('resource_name: %s', obj.resource_name)
+    print(f'resource_name: {obj.resource_name}')
 
     if output:
       write_to_artifact(executor_input, make_output(output))

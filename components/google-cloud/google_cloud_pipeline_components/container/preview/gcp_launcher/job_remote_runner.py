@@ -231,5 +231,8 @@ class JobRemoteRunner:
     # https://cloud.google.com/vertex-ai/docs/reference/rest/v1/projects.locations.customJobs/cancel
     # https://cloud.google.com/vertex-ai/docs/reference/rest/v1/projects.locations.batchPredictionJobs/cancel
     requests.post(
-        url=f'{self.job_uri_prefix}{job_name}:cancel', data='', headers=headers
+        url=f'{self.job_uri_prefix}{job_name}:cancel',
+        data='',
+        headers=headers,
+        timeout=30,
     )
