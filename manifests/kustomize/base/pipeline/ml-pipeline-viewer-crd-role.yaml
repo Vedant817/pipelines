@@ -4,7 +4,8 @@ metadata:
   name: ml-pipeline-viewer-controller-role
 rules:
 - apiGroups:
-  - '*'
+  - apps
+  - ""
   resources:
   - deployments
   - services
