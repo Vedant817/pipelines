@@ -176,11 +176,27 @@ class RegistryClientTest(parameterized.TestCase):
             package_name='pack', version=version, tag=tag, file_name=file_name
         )
         mock_get.assert_called_once_with(
-            url=expected_url, data='', headers=None, auth=mock.ANY
+            url=expected_url, data='', headers=None, auth=mock.ANY, timeout=30
         )
         self.assertEqual(
             self._mock_open.call_args_list[1][0], (expected_file_name, 'wb')
         )
+
+    @mock.patch('requests.get', autospec=True)
+    def test_download_pipeline_default_filename_cannot_traverse(
+        self, mock_get
+    ):
+        client = RegistryClient(host=_DEFAULT_HOST, auth=ApiAuth(''))
+        client.download_pipeline(
+            package_name='../../evil', version='sha256:abc123'
+        )
+        # Default-derived filename is reduced to its basename.
+        self.assertEqual(
+            self._mock_open.call_args_list[1][0], ('evil_abc123.yaml', 'wb')
+        )
+        # Path segments are URL-quoted in the request URL.
+        called_url = mock_get.call_args.kwargs['url']
+        self.assertIn('..%2F..%2Fevil', called_url)
 
     def test_download_pipeline_version_error(self):
         client = RegistryClient(host=_DEFAULT_HOST, auth=ApiAuth(''))
@@ -213,7 +229,7 @@ class RegistryClientTest(parameterized.TestCase):
             data={'tags': expected_tags},
             headers={'description': 'nothing'},
             files={'content': mock.ANY},
-            auth=mock.ANY,
+            auth=mock.ANY, timeout=30,
         )
         self.assertEqual(
             self._mock_open.call_args_list[1][0], ('pipeline.yaml', 'rb')
@@ -234,7 +250,7 @@ class RegistryClientTest(parameterized.TestCase):
             ),
             data='',
             headers=None,
-            auth=mock.ANY,
+            auth=mock.ANY, timeout=30,
         )
 
     @mock.patch('requests.get', autospec=True)
@@ -250,7 +266,7 @@ class RegistryClientTest(parameterized.TestCase):
             ),
             data='',
             headers=None,
-            auth=mock.ANY,
+            auth=mock.ANY, timeout=30,
         )
 
     @mock.patch('requests.get', autospec=True)
@@ -271,7 +287,7 @@ class RegistryClientTest(parameterized.TestCase):
             ),
             data='',
             headers=None,
-            auth=mock.ANY,
+            auth=mock.ANY, timeout=30,
         )
 
     @mock.patch('requests.delete', autospec=True)
@@ -287,7 +303,7 @@ class RegistryClientTest(parameterized.TestCase):
             ),
             data='',
             headers=None,
-            auth=mock.ANY,
+            auth=mock.ANY, timeout=30,
         )
 
     @mock.patch('requests.get', autospec=True)
@@ -303,7 +319,7 @@ class RegistryClientTest(parameterized.TestCase):
             ),
             data='',
             headers=None,
-            auth=mock.ANY,
+            auth=mock.ANY, timeout=30,
         )
 
     @mock.patch('requests.get', autospec=True)
@@ -319,7 +335,7 @@ class RegistryClientTest(parameterized.TestCase):
             ),
             data='',
             headers=None,
-            auth=mock.ANY,
+            auth=mock.ANY, timeout=30,
         )
 
     @mock.patch('requests.get', autospec=True)
@@ -340,7 +356,7 @@ class RegistryClientTest(parameterized.TestCase):
             ),
             data='',
             headers=None,
-            auth=mock.ANY,
+            auth=mock.ANY, timeout=30,
         )
 
     @mock.patch('requests.delete', autospec=True)
@@ -356,7 +372,7 @@ class RegistryClientTest(parameterized.TestCase):
             ),
             data='',
             headers=None,
-            auth=mock.ANY,
+            auth=mock.ANY, timeout=30,
         )
 
     @mock.patch('requests.get', autospec=True)
@@ -372,7 +388,7 @@ class RegistryClientTest(parameterized.TestCase):
             ),
             data='',
             headers=None,
-            auth=mock.ANY,
+            auth=mock.ANY, timeout=30,
         )
 
     @mock.patch('requests.get', autospec=True)
@@ -388,7 +404,7 @@ class RegistryClientTest(parameterized.TestCase):
             ),
             data='',
             headers=None,
-            auth=mock.ANY,
+            auth=mock.ANY, timeout=30,
         )
 
     @mock.patch('requests.get', autospec=True)
@@ -409,7 +425,7 @@ class RegistryClientTest(parameterized.TestCase):
             ),
             data='',
             headers=None,
-            auth=mock.ANY,
+            auth=mock.ANY, timeout=30,
         )
 
     @mock.patch('requests.delete', autospec=True)
@@ -425,7 +441,7 @@ class RegistryClientTest(parameterized.TestCase):
             ),
             data='',
             headers=None,
-            auth=mock.ANY,
+            auth=mock.ANY, timeout=30,
         )
 
     @mock.patch('requests.post', autospec=True)
@@ -452,7 +468,7 @@ class RegistryClientTest(parameterized.TestCase):
             headers={
                 'Content-type': 'application/json',
             },
-            auth=mock.ANY,
+            auth=mock.ANY, timeout=30,
         )
 
     @mock.patch('requests.patch', autospec=True)
@@ -479,5 +495,5 @@ class RegistryClientTest(parameterized.TestCase):
             headers={
                 'Content-type': 'application/json',
             },
-            auth=mock.ANY,
+            auth=mock.ANY, timeout=30,
         )

@@ -76,6 +76,7 @@ class LoadYamlTests(parameterized.TestCase):
                 f.write(text)
             return components.load_component_from_file(path)
         response = mock.Mock(content=text.encode('utf-8'))
+        response.iter_content.return_value = [text.encode('utf-8')]
         url = 'https://example.com/component.yaml'
         auth = ('user', 'password')
         with mock.patch(
@@ -85,7 +86,9 @@ class LoadYamlTests(parameterized.TestCase):
             try:
                 return components.load_component_from_url(url, auth=auth)
             finally:
-                get.assert_called_once_with(url, auth=auth)
+                get.assert_called_once_with(
+                    url, auth=auth, timeout=30, stream=True
+                )
                 response.raise_for_status.assert_called_once_with()
 
     @parameterized.product(
@@ -240,6 +243,7 @@ spec:
 
     def test_gcs_url(self):
         response = mock.Mock(content=b'not a pipeline')
+        response.iter_content.return_value = [b'not a pipeline']
         with (
             mock.patch(
                 'kfp.components.load_yaml_utilities.requests.get',
@@ -251,7 +255,10 @@ spec:
         ):
             components.load_component_from_url('gs://bucket/component.yaml')
         get.assert_called_once_with(
-            'https://storage.googleapis.com/bucket/component.yaml', auth=None
+            'https://storage.googleapis.com/bucket/component.yaml',
+            auth=None,
+            timeout=30,
+            stream=True,
         )
         load.assert_called_once_with('not a pipeline')
 

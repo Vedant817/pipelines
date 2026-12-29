@@ -18,6 +18,7 @@ import logging
 import os
 import re
 from typing import Any, Dict, List, Optional, Tuple, Union
+from urllib.parse import quote as _url_quote
 
 import google.auth
 import requests
@@ -35,6 +36,16 @@ _DEFAULT_JSON_HEADER = {
 }
 
 _VERSION_PREFIX = 'sha256:'
+
+
+def _quote_url_segment(value: str) -> str:
+    """Quotes a value for interpolation into a URL path segment.
+
+    Keeps ':' unescaped so version strings ('sha256:<hex>') stay intact,
+    while '/', '?', '#', '&' and '=' can no longer rewrite the request
+    path or inject query parameters.
+    """
+    return _url_quote(str(value), safe=':')
 
 LOCAL_REGISTRY_CREDENTIAL = os.path.expanduser(
     '~/.config/kfp/registry_credentials.json'
@@ -135,7 +146,11 @@ class RegistryClient:
         http_request_fn = getattr(requests, http_request)
 
         response = http_request_fn(
-            url=request_url, data=request_body, headers=extra_headers, auth=auth
+            url=request_url,
+            data=request_body,
+            headers=extra_headers,
+            auth=auth,
+            timeout=30,
         )
         response.raise_for_status()
 
@@ -367,6 +382,7 @@ class RegistryClient:
                 headers=extra_headers,
                 files=files,
                 auth=auth,
+                timeout=30,
             )
         response.raise_for_status()
         [package_name, version] = response.text.split('/')
@@ -395,7 +411,7 @@ class RegistryClient:
         if version:
             self._validate_version(version)
             url = self._config['download_version_url'].format(
-                package_name=package_name, version=version
+                package_name=_quote_url_segment(package_name), version=_quote_url_segment(version)
             )
         if tag:
             if version:
@@ -405,7 +421,7 @@ class RegistryClient:
             else:
                 self._validate_tag(tag)
                 url = self._config['download_tag_url'].format(
-                    package_name=package_name, tag=tag
+                    package_name=_quote_url_segment(package_name), tag=_quote_url_segment(tag)
                 )
         return url
 
@@ -440,6 +456,9 @@ class RegistryClient:
                 self._validate_tag(tag)
                 file_name += tag
             file_name += '.yaml'
+            # Default-derived names must not traverse directories via
+            # crafted package/version/tag values.
+            file_name = os.path.basename(file_name)
 
         with open(file_name, 'wb') as f:
             f.write(response.content)
@@ -455,7 +474,7 @@ class RegistryClient:
         Returns:
             The package metadata.
         """
-        url = self._config['get_package_url'].format(package_name=package_name)
+        url = self._config['get_package_url'].format(package_name=_quote_url_segment(package_name))
         response = self._request(request_url=url)
 
         return response.json()
@@ -482,7 +501,7 @@ class RegistryClient:
             Whether the package was deleted successfully.
         """
         url = self._config['delete_package_url'].format(
-            package_name=package_name
+            package_name=_quote_url_segment(package_name)
         )
         response = self._request(request_url=url, http_request='delete')
         response_json = response.json()
@@ -501,7 +520,7 @@ class RegistryClient:
         """
         self._validate_version(version)
         url = self._config['get_version_url'].format(
-            package_name=package_name, version=version
+            package_name=_quote_url_segment(package_name), version=_quote_url_segment(version)
         )
         response = self._request(request_url=url)
 
@@ -517,7 +536,7 @@ class RegistryClient:
             List of package versions.
         """
         url = self._config['list_versions_url'].format(
-            package_name=package_name
+            package_name=_quote_url_segment(package_name)
         )
         response = self._request(request_url=url)
         response_json = response.json()
@@ -536,7 +555,7 @@ class RegistryClient:
         """
         self._validate_version(version)
         url = self._config['delete_version_url'].format(
-            package_name=package_name, version=version
+            package_name=_quote_url_segment(package_name), version=_quote_url_segment(version)
         )
         response = self._request(request_url=url, http_request='delete')
         response_json = response.json()
@@ -559,12 +578,12 @@ class RegistryClient:
         self._validate_version(version)
         self._validate_tag(tag)
         url = self._config['create_tag_url'].format(
-            package_name=package_name, tag=tag
+            package_name=_quote_url_segment(package_name), tag=_quote_url_segment(tag)
         )
         new_tag = {
             'name': '',
             'version': self._config['version_format'].format(
-                package_name=package_name, version=version
+                package_name=_quote_url_segment(package_name), version=_quote_url_segment(version)
             ),
         }
         response = self._request(
@@ -588,7 +607,7 @@ class RegistryClient:
         """
         self._validate_tag(tag)
         url = self._config['get_tag_url'].format(
-            package_name=package_name, tag=tag
+            package_name=_quote_url_segment(package_name), tag=_quote_url_segment(tag)
         )
         response = self._request(request_url=url)
 
@@ -610,12 +629,12 @@ class RegistryClient:
         self._validate_version(version)
         self._validate_tag(tag)
         url = self._config['update_tag_url'].format(
-            package_name=package_name, tag=tag
+            package_name=_quote_url_segment(package_name), tag=_quote_url_segment(tag)
         )
         new_tag = {
             'name': '',
             'version': self._config['version_format'].format(
-                package_name=package_name, version=version
+                package_name=_quote_url_segment(package_name), version=_quote_url_segment(version)
             ),
         }
         response = self._request(
@@ -636,7 +655,7 @@ class RegistryClient:
         Returns:
             List of tags.
         """
-        url = self._config['list_tags_url'].format(package_name=package_name)
+        url = self._config['list_tags_url'].format(package_name=_quote_url_segment(package_name))
         response = self._request(request_url=url)
         response_json = response.json()
 
@@ -654,7 +673,7 @@ class RegistryClient:
         """
         self._validate_tag(tag)
         url = self._config['delete_tag_url'].format(
-            package_name=package_name, tag=tag
+            package_name=_quote_url_segment(package_name), tag=_quote_url_segment(tag)
         )
         response = self._request(request_url=url, http_request='delete')
 

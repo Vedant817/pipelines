@@ -95,11 +95,12 @@ class TestAuth(parameterized.TestCase):
     @patch(
         'builtins.input',
         lambda *args: (
-            'https://oauth2.example.com/auth?code=4/P7q7W91a-oMsCeLvIaQm6bTrgtp7'
+            'https://oauth2.example.com/auth?code=4/P7q7W91a-oMsCeLvIaQm6bTrgtp7&state=test-state'
         ),
     )
     @patch('kfp.client.auth.is_ipython', lambda *args: True)
     @patch.dict(os.environ, dict(), clear=True)
+    @patch('kfp.client.auth.secrets.token_urlsafe', lambda n=32: 'test-state')
     def test_get_auth_code_from_ipython(self):
         token, redirect_uri = auth.get_auth_code('sample-client-id')
         self.assertEqual(token, '4/P7q7W91a-oMsCeLvIaQm6bTrgtp7')
@@ -108,11 +109,12 @@ class TestAuth(parameterized.TestCase):
     @patch(
         'builtins.input',
         lambda *args: (
-            'https://oauth2.example.com/auth?code=4/P7q7W91a-oMsCeLvIaQm6bTrgtp7'
+            'https://oauth2.example.com/auth?code=4/P7q7W91a-oMsCeLvIaQm6bTrgtp7&state=test-state'
         ),
     )
     @patch('kfp.client.auth.is_ipython', lambda *args: False)
     @patch.dict(os.environ, {'SSH_CONNECTION': 'ENABLED'}, clear=True)
+    @patch('kfp.client.auth.secrets.token_urlsafe', lambda n=32: 'test-state')
     def test_get_auth_code_from_remote_connection(self):
         token, redirect_uri = auth.get_auth_code('sample-client-id')
         self.assertEqual(token, '4/P7q7W91a-oMsCeLvIaQm6bTrgtp7')
@@ -121,17 +123,21 @@ class TestAuth(parameterized.TestCase):
     @patch(
         'builtins.input',
         lambda *args: (
-            'https://oauth2.example.com/auth?code=4/P7q7W91a-oMsCeLvIaQm6bTrgtp7'
+            'https://oauth2.example.com/auth?code=4/P7q7W91a-oMsCeLvIaQm6bTrgtp7&state=test-state'
         ),
     )
     @patch('kfp.client.auth.is_ipython', lambda *args: False)
     @patch.dict(os.environ, {'SSH_CLIENT': 'ENABLED'}, clear=True)
+    @patch('kfp.client.auth.secrets.token_urlsafe', lambda n=32: 'test-state')
     def test_get_auth_code_from_remote_client(self):
         token, redirect_uri = auth.get_auth_code('sample-client-id')
         self.assertEqual(token, '4/P7q7W91a-oMsCeLvIaQm6bTrgtp7')
         self.assertEqual(redirect_uri, 'http://localhost:9901')
 
-    @patch('builtins.input', lambda *args: 'https://oauth2.example.com/auth')
+    @patch('builtins.input', lambda *args: 'https://oauth2.example.com/auth?state=test-state')
+    @patch(
+        'kfp.client.auth.secrets.token_urlsafe', lambda n=32: 'test-state'
+    )
     @patch('kfp.client.auth.is_ipython', lambda *args: False)
     @patch.dict(os.environ, {'SSH_CLIENT': 'ENABLED'}, clear=True)
     def test_get_auth_code_from_remote_client_missing_code(self):
@@ -140,11 +146,12 @@ class TestAuth(parameterized.TestCase):
     @patch(
         'kfp.client.auth.get_auth_response_local',
         lambda *args: (
-            'https://oauth2.example.com/auth?code=4/P7q7W91a-oMsCeLvIaQm6bTrgtp7'
+            'https://oauth2.example.com/auth?code=4/P7q7W91a-oMsCeLvIaQm6bTrgtp7&state=test-state'
         ),
     )
     @patch('kfp.client.auth.is_ipython', lambda *args: False)
     @patch.dict(os.environ, dict(), clear=True)
+    @patch('kfp.client.auth.secrets.token_urlsafe', lambda n=32: 'test-state')
     def test_get_auth_code_from_local(self):
         token, redirect_uri = auth.get_auth_code('sample-client-id')
         self.assertEqual(token, '4/P7q7W91a-oMsCeLvIaQm6bTrgtp7')
@@ -163,4 +170,35 @@ class TestAuth(parameterized.TestCase):
     @patch('kfp.client.auth.is_ipython', lambda *args: False)
     @patch.dict(os.environ, dict(), clear=True)
     def test_get_auth_code_from_local_invalid_response(self):
-        self.assertRaises(KeyError, auth.get_auth_code, 'sample-client-id')
+        # No valid state in the response: state validation fires before
+        # code extraction.
+        self.assertRaises(ValueError, auth.get_auth_code, 'sample-client-id')
+
+    @patch(
+        'builtins.input',
+        lambda *args: (
+            'https://oauth2.example.com/auth?code=abc&state=wrong-state'
+        ),
+    )
+    @patch('kfp.client.auth.is_ipython', lambda *args: True)
+    @patch.dict(os.environ, dict(), clear=True)
+    @patch('kfp.client.auth.secrets.token_urlsafe', lambda n=32: 'test-state')
+    def test_get_auth_code_state_mismatch_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'state mismatch'):
+            auth.get_auth_code('sample-client-id')
+
+    @patch('kfp.client.auth.requests.post')
+    def test_get_refresh_token_from_code_sends_pkce_verifier(self, mock_post):
+        mock_post.return_value.text = '{"refresh_token": "rt"}'
+        auth._OAUTH_CODE_VERIFIER = 'test-verifier'
+        try:
+            token, is_refresh = auth.get_refresh_token_from_code(
+                'code123', 'cid', 'secret', 'http://localhost:9901'
+            )
+        finally:
+            auth._OAUTH_CODE_VERIFIER = None
+        self.assertEqual((token, is_refresh), ('rt', True))
+        _, kwargs = mock_post.call_args
+        self.assertEqual(kwargs['data']['code_verifier'], 'test-verifier')
+        self.assertEqual(kwargs['timeout'], 30)
+        self.assertIsNone(auth._OAUTH_CODE_VERIFIER)

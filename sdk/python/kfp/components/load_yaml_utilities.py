@@ -90,7 +90,16 @@ def load_component_from_url(
         # Replacing the gs:// URI with https:// URI (works for public objects)
         url = 'https://storage.googleapis.com/' + url[len('gs://') :]
 
-    resp = requests.get(url, auth=auth)
+    resp = requests.get(url, auth=auth, timeout=30, stream=True)
     resp.raise_for_status()
 
-    return load_component_from_text(resp.content.decode('utf-8'))
+    content = bytearray()
+    for chunk in resp.iter_content(chunk_size=8192):
+        content.extend(chunk)
+        if len(content) > 10 << 20:
+            raise ValueError(
+                'Component YAML at the supplied URL exceeds the 10 MiB '
+                'download limit; refusing to load it.'
+            )
+
+    return load_component_from_text(bytes(content).decode('utf-8'))

@@ -12,9 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import base64
+import hashlib
+import hmac
 import json
 import logging
 import os
+import secrets
 import wsgiref.simple_server
 import wsgiref.util
 from contextlib import contextmanager
@@ -33,6 +37,10 @@ from google.auth.transport.requests import Request
 IAM_SCOPE = 'https://www.googleapis.com/auth/iam'
 OAUTH_TOKEN_URI = 'https://www.googleapis.com/oauth2/v4/token'
 LOCAL_KFP_CREDENTIAL = os.path.expanduser('~/.config/kfp/credentials.json')
+
+# PKCE code verifier for the in-flight loopback OAuth flow, set by
+# get_auth_code() and consumed (once) by get_refresh_token_from_code().
+_OAUTH_CODE_VERIFIER = None
 
 
 def get_gcp_access_token() -> Optional[str]:
@@ -117,10 +125,21 @@ def get_auth_token(
             credentials[client_id]['access_token'] = refresh_token
         # TODO: handle the case when the refresh_token expires, which only
         # happens if the refresh_token is not used once for six months.
-        if not os.path.exists(os.path.dirname(LOCAL_KFP_CREDENTIAL)):
-            os.makedirs(os.path.dirname(LOCAL_KFP_CREDENTIAL))
-        with open(LOCAL_KFP_CREDENTIAL, 'w') as f:
+        cred_dir = os.path.dirname(LOCAL_KFP_CREDENTIAL)
+        if cred_dir and not os.path.exists(cred_dir):
+            os.makedirs(cred_dir, mode=0o700, exist_ok=True)
+        # Credentials file holds client secrets/refresh tokens: create with
+        # owner-only permissions (mode applies on creation; chmod covers
+        # pre-existing files on POSIX).
+        fd = os.open(
+            LOCAL_KFP_CREDENTIAL, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600
+        )
+        with os.fdopen(fd, 'w') as f:
             json.dump(credentials, f)
+        try:
+            os.chmod(LOCAL_KFP_CREDENTIAL, 0o600)
+        except OSError:
+            pass
         token = id_token_from_refresh_token(
             other_client_id, other_client_secret, refresh_token, client_id
         )
@@ -252,6 +271,23 @@ def get_refresh_token_from_client_id(
     return token, is_refresh_token
 
 
+def _pkce_challenge(verifier: str) -> str:
+    digest = hashlib.sha256(verifier.encode('ascii')).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b'=').decode('ascii')
+
+
+def _validate_oauth_state(response_url: str, expected_state: str) -> None:
+    """Verify the loopback response state (RFC 8252 CSRF protection)."""
+    returned_state = parse_qs(urlparse(response_url).query).get('state', [None])[0]
+    if returned_state is None or not hmac.compare_digest(
+        returned_state, expected_state
+    ):
+        raise ValueError(
+            'OAuth response state mismatch; refusing to exchange the '
+            'authorization code. Restart the authorization flow.'
+        )
+
+
 def get_auth_code(client_id: str) -> Tuple[str, str]:
     """Retrieves authorization token using Loopback flow.
 
@@ -268,11 +304,18 @@ def get_auth_code(client_id: str) -> Tuple[str, str]:
     host = 'localhost'
     port = 9901
     redirect_uri = f'http://{host}:{port}'
+    oauth_state = secrets.token_urlsafe(32)
+    code_verifier = secrets.token_urlsafe(32)
+    global _OAUTH_CODE_VERIFIER
+    _OAUTH_CODE_VERIFIER = code_verifier
     auth_url = (
         'https://accounts.google.com/o/oauth2/v2/auth?'
         f'client_id={client_id}&response_type=code&'
         'scope=openid%20email&access_type=offline&'
         f'redirect_uri={redirect_uri}'
+        f'&state={oauth_state}'
+        f'&code_challenge={_pkce_challenge(code_verifier)}'
+        '&code_challenge_method=S256'
     )
     authorization_response = None
     if (
@@ -328,6 +371,7 @@ def get_auth_code(client_id: str) -> Tuple[str, str]:
             '. Try renaming or moving them to another directory before '
             'running again.'
         )
+    _validate_oauth_state(authorization_response, oauth_state)
     token = fetch_auth_token_from_response(authorization_response)
     return token, redirect_uri
 
@@ -405,7 +449,11 @@ def get_refresh_token_from_code(
         'redirect_uri': redirect_uri,
         'grant_type': 'authorization_code',
     }
-    res = requests.post(OAUTH_TOKEN_URI, data=payload)
+    global _OAUTH_CODE_VERIFIER
+    if _OAUTH_CODE_VERIFIER is not None:
+        payload['code_verifier'] = _OAUTH_CODE_VERIFIER
+        _OAUTH_CODE_VERIFIER = None
+    res = requests.post(OAUTH_TOKEN_URI, data=payload, timeout=30)
     try:
         res.raise_for_status()
     except requests.exceptions.HTTPError as err:
@@ -450,7 +498,7 @@ def id_token_from_refresh_token(
         'grant_type': 'refresh_token',
         'audience': audience,
     }
-    res = requests.post(OAUTH_TOKEN_URI, data=payload)
+    res = requests.post(OAUTH_TOKEN_URI, data=payload, timeout=30)
     try:
         res.raise_for_status()
     except requests.exceptions.HTTPError as err:
